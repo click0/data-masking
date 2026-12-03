@@ -1,25 +1,41 @@
 name: Release
 
-# Як випустити реліз: Releases → «Draft a new release» → вибрати/створити тег
-# vX.Y.Z (= datamasking/_version.py) → Publish. Опис можна лишити порожнім
-# або згенерованим GitHub: пайплайн збере все, додасть файли й замінить опис
-# текстом із CHANGELOG.md (усі записи після попереднього тегу). Текст,
-# написаний у формі вручну, не перезаписується. Те саме — при `git push`
-# тегу (реліз створює пайплайн). Dry-run: Actions → Release → Run workflow.
+# Як випустити реліз — два шляхи, результат однаковий:
 #
-# Перед тегом — релізний коміт: версія в datamasking/_version.py і
+# 1. Без тега: Actions → Release → Run workflow → гілка main, у полі
+#    version — версія (= datamasking/_version.py). Або через API:
+#      gh api -X POST repos/<owner>/<repo>/actions/workflows/release.yml/dispatches \
+#        -f ref=main -f 'inputs[version]=X.Y.Z'
+#    Пайплайн перевіряє запит (release_request.py: лише main, версія збігається,
+#    тега ще немає, CI цього коміту зелений), збирає все, створює реліз-чернетку
+#    з усіма файлами й публікує її — тег vX.Y.Z на цьому коміті з'являється
+#    разом із публікацією.
+# 2. З тегом: Releases → «Draft a new release» → вибрати/створити тег vX.Y.Z →
+#    Publish (або `git push` тегу). Опис можна лишити порожнім або згенерованим
+#    GitHub: пайплайн збере все, додасть файли й замінить опис текстом із
+#    CHANGELOG.md (усі записи після попереднього тегу). Текст, написаний у
+#    формі вручну, не перезаписується.
+#
+# Dry-run (збірка без релізу): Run workflow з порожнім полем version.
+#
+# Перед релізом — релізний коміт: версія в datamasking/_version.py і
 # data_masking.py, `## [Unreleased]` у CHANGELOG.md → `## [X.Y.Z] - YYYY-MM`.
-# Реліз із тега падає до публікації, якщо секції для версії немає або під
+# Реліз падає до публікації, якщо секції для версії немає або під
 # [Unreleased] ще лишилися записи (release_notes.py --strict).
 
 on:
   push:
     tags:
       - 'v*'
-  # Dry-run: повна збірка без створення релізу; артефакти чіпляються
-  # до workflow run. Дозволяє тестувати пайплайн з будь-якої гілки.
+  # З версією (лише main) — реліз: тег і реліз створює пайплайн.
+  # Без версії — dry-run: повна збірка без створення релізу; артефакти
+  # чіпляються до workflow run. Дозволяє тестувати пайплайн з будь-якої гілки.
   workflow_dispatch:
     inputs:
+      version:
+        description: 'Release: version to publish, e.g. 3.2.2 (run on main; must equal datamasking/_version.py). Empty = dry-run build'
+        required: false
+        default: ''
       reason:
         description: 'Reason for the dry-run build'
         required: false
@@ -27,6 +43,12 @@ on:
 
 permissions:
   contents: write
+  actions: read            # release_request.py: стан CI для коміту релізу
+
+# Два запуски для одного ref — по черзі: другий побачить тег першого
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   PYTHONUTF8: '1'
@@ -41,6 +63,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +73,54 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      # До залежностей і тестів: хибний запит на реліз падає за секунди.
+      # publish=true — прогін публікує реліз: за тегом або за запитом без
+      # тега (workflow_dispatch з version; тоді тег створює пайплайн).
+      - name: Extract and verify version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          PKG_VER=$(python -c "exec(open('datamasking/_version.py').read()); print(__version__)")
+          WRAPPER_VER=$(python -c "import re; print(re.search(r'__version__\s*=\s*\"(.+?)\"', open('data_masking.py').read()).group(1))")
+          test "$PKG_VER" = "$WRAPPER_VER" || { echo "datamasking._version $PKG_VER != data_masking.py $WRAPPER_VER"; exit 1; }
+          TAG="v$PKG_VER"
+          PUBLISH=false
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG_VER=${GITHUB_REF_NAME#v}
+            test "$TAG_VER" = "$PKG_VER" || { echo "Tag v$TAG_VER != source v$PKG_VER"; exit 1; }
+            TAG="$GITHUB_REF_NAME"
+            PUBLISH=true
+          elif [ -n "${REQUESTED//[[:space:]]/}" ]; then
+            # ls-remote: 0 — тег є, 2 — немає, інше — не вдалося перевірити
+            RC=0
+            git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null || RC=$?
+            case "$RC" in
+              0) TAG_EXISTS=true ;;
+              2) TAG_EXISTS=false ;;
+              *) echo "::error::cannot check whether tag $TAG exists (git ls-remote: $RC)"; exit 1 ;;
+            esac
+            # Останній прогін CI для цього коміту (незавершений — його status)
+            CI=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&per_page=50" \
+              --jq '.workflow_runs | sort_by(.created_at) | last | (.conclusion // .status // "none")')
+            python .github/scripts/release_request.py \
+              --requested "$REQUESTED" --source-version "$PKG_VER" \
+              --ref "$GITHUB_REF" --default-branch "$DEFAULT_BRANCH" \
+              --tag-exists "$TAG_EXISTS" --ci-conclusion "${CI:-none}"
+            PUBLISH=true
+          fi
+          case "$PKG_VER" in
+            *rc*|*beta*|*alpha*|*dev*) PRE=true ;;
+            *) PRE=false ;;
+          esac
+          echo "version=$PKG_VER" >> $GITHUB_OUTPUT
+          echo "prerelease=$PRE" >> $GITHUB_OUTPUT
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "publish=$PUBLISH" >> $GITHUB_OUTPUT
+          echo "Version verified: v$PKG_VER (prerelease=$PRE, publish=$PUBLISH)"
 
       - name: Install dependencies
         run: |
@@ -60,35 +132,18 @@ jobs:
       - name: Run tests (release gate)
         run: pytest --timeout=300
 
-      - name: Extract and verify version
-        id: version
-        run: |
-          PKG_VER=$(python -c "exec(open('datamasking/_version.py').read()); print(__version__)")
-          WRAPPER_VER=$(python -c "import re; print(re.search(r'__version__\s*=\s*\"(.+?)\"', open('data_masking.py').read()).group(1))")
-          test "$PKG_VER" = "$WRAPPER_VER" || { echo "datamasking._version $PKG_VER != data_masking.py $WRAPPER_VER"; exit 1; }
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            TAG_VER=${GITHUB_REF_NAME#v}
-            test "$TAG_VER" = "$PKG_VER" || { echo "Tag v$TAG_VER != source v$PKG_VER"; exit 1; }
-          fi
-          case "$PKG_VER" in
-            *rc*|*beta*|*alpha*|*dev*) PRE=true ;;
-            *) PRE=false ;;
-          esac
-          echo "version=$PKG_VER" >> $GITHUB_OUTPUT
-          echo "prerelease=$PRE" >> $GITHUB_OUTPUT
-          echo "Version verified: v$PKG_VER (prerelease=$PRE)"
-
       # Опис релізу — з CHANGELOG.md: усі записи після попереднього
       # релізного тегу до поточної версії. Падає, якщо запису для версії
       # немає (до публікації). У dry-run текст видно в summary прогону.
       - name: Generate release notes from CHANGELOG
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
         run: |
           PREV_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v${VERSION}" HEAD 2>/dev/null || echo "")
           echo "Previous release tag: ${PREV_TAG:-<none>}"
           STRICT=""
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then STRICT="--strict"; fi
+          if [ "$PUBLISH" = "true" ]; then STRICT="--strict"; fi
           python .github/scripts/release_notes.py $STRICT \
             --version "$VERSION" ${PREV_TAG:+--since "$PREV_TAG"} \
             --repo "${GITHUB_REPOSITORY}" --output release-notes.md
@@ -284,13 +339,14 @@ jobs:
           path: dist/data-masking-*-windows-x64.zip
 
   # ---------------------------------------------------------------------
-  # 3. Публікація — лише за тегом і лише коли ОБИДВІ збірки успішні
-  #    (раніше реліз створювався ДО Windows-збірки, і її падіння лишало
-  #    реліз без exe, на який вказує INSTALL.md)
+  # 3. Публікація — лише за тегом або запитом на реліз (version) і лише
+  #    коли ОБИДВІ збірки успішні (раніше реліз створювався ДО
+  #    Windows-збірки, і її падіння лишало реліз без exe, на який вказує
+  #    INSTALL.md)
   # ---------------------------------------------------------------------
   publish:
     name: Publish GitHub Release
-    if: github.ref_type == 'tag'
+    if: needs.build-python.outputs.publish == 'true'
     needs: [build-python, build-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -349,13 +405,16 @@ jobs:
       # доповнюється: файли додаються, опис замінюється, лише якщо він
       # порожній або згенерований (GitHub чи цим пайплайном), назва — лише
       # якщо порожня. Текст, написаний вручну, лишається.
+      # Реліз без тега: тега ще немає — GitHub ставить його на коміт прогону
+      # (--target) у момент публікації чернетки; опублікований реліз такий
+      # прогін не чіпає ніколи.
       - name: Create or complete GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.build-python.outputs.version }}
           PRERELEASE: ${{ needs.build-python.outputs.prerelease }}
+          TAG: ${{ needs.build-python.outputs.tag }}
         run: |
-          TAG="${{ github.ref_name }}"
           TITLE="Data Masking System v${VERSION}"
           FLAGS=""
           [ "$PRERELEASE" = "true" ] && FLAGS="--prerelease"
@@ -363,9 +422,19 @@ jobs:
 
           if gh release view "$TAG" &>/dev/null; then
             echo "Release $TAG exists: completing it"
+            IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+            if [ "$GITHUB_REF_TYPE" != "tag" ] && [ "$IS_DRAFT" != "true" ]; then
+              echo "::error::Release $TAG is already published; a release requested without a tag never changes a published release."
+              exit 1
+            fi
             gh release view "$TAG" --json body --jq .body > /tmp/current-body.md
             CUR_TITLE=$(gh release view "$TAG" --json name --jq .name)
             EDIT=()
+            # Чернетка (лишилась від перерваного прогону або збережена у
+            # формі): її тег має стати на коміт, з якого зібрано ці файли
+            if [ "$IS_DRAFT" = "true" ]; then
+              EDIT+=(--target "$GITHUB_SHA")
+            fi
             if python3 .github/scripts/release_notes.py --check-replaceable /tmp/current-body.md; then
               echo "Description is empty/generated: using CHANGELOG notes"
               EDIT+=(--notes-file notes/release-notes.md)
@@ -402,6 +471,15 @@ jobs:
           fi
           if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ]; then
             gh release edit "$TAG" --draft=false
+          fi
+          # Реліз без тега: тег щойно створив GitHub — має вказувати на коміт прогону
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            TAG_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq .object.sha)
+            if [ "$TAG_SHA" != "$GITHUB_SHA" ]; then
+              echo "::error::tag $TAG points to $TAG_SHA, expected $GITHUB_SHA"
+              exit 1
+            fi
+            echo "Tag $TAG created on $GITHUB_SHA"
           fi
           gh release view "$TAG" --json name,isDraft,isPrerelease,assets \
             --jq '"published \(.name) (draft=\(.isDraft) prerelease=\(.isPrerelease)) with \(.assets | length) file(s): " + (.assets | map(.name) | join(", "))'
