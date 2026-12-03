@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed — release pipeline
+- A release no longer needs a tag made by hand. Running the Release workflow
+  on `main` with the version (Actions → Release → Run workflow, field
+  `version`, or the same through the API) builds everything, creates the
+  release with all files, `SHA256SUMS` and the provenance attestation, and
+  publishes it; GitHub puts the tag `vX.Y.Z` on the commit of the run at
+  that moment. With the field left empty the run is a dry-run build, as
+  before.
+- Such a request is checked before anything is built
+  (`.github/scripts/release_request.py`): the run must be on `main`, the
+  version must be the one in `datamasking/_version.py`, the tag must not
+  exist yet, and the latest CI run for the commit must be green. A release
+  that is already published is never changed by such a run.
+- Publishing from a tag (a release drafted in the GitHub form, or a pushed
+  tag) works as before.
+
 ## [3.2.1] - 2026-11
 
 Patch release with the results of the fifth bug hunt after 3.2.0. It fixes
