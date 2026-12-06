@@ -76,20 +76,25 @@ def make_line(rng, people):
     return text, secrets
 
 
+def make_doc(rng):
+    """(text, its lines, the secrets of every line)."""
+    people = [F.person(rng) for _ in range(rng.randint(1, 4))]
+    lines, per_line = [], []
+    for _ in range(rng.randint(2, 9)):
+        if rng.random() < 0.8:
+            line, sec = make_line(rng, people)
+        else:
+            line, sec = rng.choice(F.FILLER), []
+        lines.append(line)
+        per_line.append(sec)
+    return "\n".join(lines) + "\n", lines, per_line
+
+
 def run(n: int, seed: int, cap: int = 15, out: Callable[[str], None] = print) -> Counter:
     rng = random.Random(seed)
     report = F.Report(cap, out)
     for i in range(n):
-        people = [F.person(rng) for _ in range(rng.randint(1, 4))]
-        lines, per_line = [], []
-        for _ in range(rng.randint(2, 9)):
-            if rng.random() < 0.8:
-                line, sec = make_line(rng, people)
-            else:
-                line, sec = rng.choice(F.FILLER), []
-            lines.append(line)
-            per_line.append(sec)
-        text = "\n".join(lines) + "\n"
+        text, lines, per_line = make_doc(rng)
         try:
             masked, mapping, restored = F.roundtrip(text)
         except Exception as e:  # noqa: BLE001

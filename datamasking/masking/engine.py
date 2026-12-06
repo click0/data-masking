@@ -38,7 +38,7 @@ from datamasking.masking.mask_military import (
     mask_brigade_number, mask_date, _mask_date_text,
     mask_rank_preserve_case, is_valid_date, get_rank_info,
 )
-from datamasking.masking.context import extract_base_rank
+from datamasking.masking.context import extract_base_rank, fold_rank_homoglyphs
 
 
 def _rank_hints(rank: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
@@ -97,7 +97,10 @@ _RE_NAME_INI2 = re.compile(
 # закінчується там, де закінчується слово: до 3.2.1 у «П.ГРИЦЕНКОкомандир»
 # маскувалась частина слова, якої unmask потім не знаходив
 _INI_START = r"(?<![а-яіїєґА-ЯІЇЄҐa-zA-Z\d'ʼ’-])(?<!\d/)"
-_NAME_END = r"(?![а-яіїєґА-ЯІЇЄҐa-zA-Z])(?![" + _JOIN + r"][а-яіїєґА-ЯІЇЄҐa-zA-Z])"
+# Апостроф перед літерою — слово триває: у «Ю.Мар'яниВасильович» прізвищем
+# до 3.2.2 було «Мар», і маска опинялась усередині слова
+_NAME_END = (r"(?![а-яіїєґА-ЯІЇЄҐa-zA-Z])(?![" + _JOIN + r"][а-яіїєґА-ЯІЇЄҐa-zA-Z])"
+             r"(?!['ʼ’][а-яіїєґА-ЯІЇЄҐa-zA-Z])")
 # 2 ініціали + Прізвище: П.А. Іванов / П. А. Іванов
 _RE_INI2_NAME = re.compile(
     _INI_START +
@@ -346,6 +349,72 @@ def _get_rank_forms_re() -> Pattern[str]:
 
 _TOKEN_RE = re.compile(r"\d+(?:[./-]\d+)*|[А-ЯІЇЄҐа-яіїєґA-Za-z][А-ЯІЇЄҐа-яіїєґA-Za-z'’ʼ" + _JOIN + r"-]*")
 
+# Число з літерним індексом («81-ОС», «3-го», «12/ОКП») — маска номера з
+# літерами шукається при unmask цілою, тож і відкрите таке число — слово
+_NUMBER_INDEX_RE = re.compile(
+    r"\d+(?:[./-]\d+)*[/-]?(?:[А-ЯІЇЄҐA-Z]{1,5}|[а-яіїєґa-z]{1,5})(?![А-Яа-яІіЇїЄєҐґA-Za-z'’ʼ])")
+
+# Слово перед позицією, відділене від неї лише пробілами; межа зліва — як у
+# unmask для звань (не літера і не дефіс між літерами)
+_PREV_WORD_RE = re.compile(r"(?<![^\W\d_])(?<![^\W\d_]-)([^\W\d_]+(?:-[^\W\d_]+)*)(\s+)$")
+
+_RANK_FORM_SETS: Dict[int, Tuple[frozenset, Dict[str, frozenset]]] = {}
+
+
+def _rank_form_sets() -> Tuple[frozenset, Dict[str, frozenset]]:
+    """(усі форми звань у нижньому регістрі; перші слова складених звань ->
+    базові звання, з формами яких вони утворюють довше звання: «старший» ->
+    {лейтенант, сержант, солдат …})."""
+    key = id(_cfg.ALL_RANK_FORMS)
+    if key not in _RANK_FORM_SETS:
+        forms = frozenset(f.lower() for f in _cfg.ALL_RANK_FORMS)
+        prefixes: Dict[str, set] = {}
+        for form in forms:
+            words = form.split()
+            for k in range(1, len(words)):
+                info = _cfg.RANK_TO_NOMINATIVE.get(" ".join(words[k:]))
+                if info:
+                    prefixes.setdefault(" ".join(words[:k]), set()).add(extract_base_rank(info[0])[0].lower())
+        _RANK_FORM_SETS[key] = (forms, {k: frozenset(v) for k, v in prefixes.items()})
+    return _RANK_FORM_SETS[key]
+
+
+def _widen_rank(line: str, rank: str, span: Tuple[int, int, List[str]]) -> Tuple[str, Tuple[int, int, List[str]]]:
+    """Звання — найдовша форма, яку на цьому місці знайде unmask. Розбір
+    бачить рядок словами, і в «М.О.—старшим матросом», «2047/старший матрос»
+    перше слово звання приклеєне до сусіднього: до 3.2.2 званням був лише
+    «матрос», а unmask бачив у «старшим <маска>» інше, двослівне звання й
+    не відновлював його."""
+    forms, _prefixes = _rank_form_sets()
+    base, _additional = extract_base_rank(" ".join(rank.split()))
+    while True:
+        m = _PREV_WORD_RE.search(line, max(0, span[0] - 80), span[0])
+        if not m:
+            break
+        longer = fold_rank_homoglyphs(m.group(1) + " " + base)
+        if longer not in forms:
+            break
+        rank = m.group(1) + " " + rank
+        base = m.group(1) + " " + base
+        span = (m.start(1), span[1], [m.group(2)] + list(span[2]))
+    return rank, span
+
+
+def _combining_rank_bases(text: str) -> frozenset:
+    """Звання, які не можуть бути масками: перед званням у тексті стоїть слово
+    («старший капітан»), з яким маска утворила б інше, довше звання («старший
+    лейтенант») — unmask знайшов би його, а не маску."""
+    _forms, prefixes = _rank_form_sets()
+    lowered = text.lower()
+    if not any(prefix in lowered for prefix in prefixes):
+        return frozenset()
+    bases: set = set()
+    for match in _get_rank_forms_re().finditer(text):
+        before = _PREV_WORD_RE.search(text, max(0, match.start() - 80), match.start())
+        if before:
+            bases.update(prefixes.get(fold_rank_homoglyphs(before.group(1)), ()))
+    return frozenset(bases)
+
 
 def _instance_counts(masking_dict: Dict) -> Dict[str, int]:
     """Скільки входжень замасковано для кожного оригіналу (нижній регістр), за всіма категоріями."""
@@ -384,6 +453,13 @@ def _unmasked_residue(text: str, masking_dict: Dict, instance_counters: Dict,
     for m in _TOKEN_RE.finditer(text):
         tok = m.group(0).lower()
         token_counts[tok] = token_counts.get(tok, 0) + 1
+    # «3-го», «81-ОС» цілими: до 3.2.2 рахувались лише «3» і «го», маска номера
+    # «№ 4-го» → «3-го» збігалась із відкритим «капітану 3-го рангу», і unmask
+    # повертав номер не тому входженню
+    for m in _NUMBER_INDEX_RE.finditer(text):
+        tok = m.group(0).lower()
+        if tok not in token_counts or not tok.isdigit():
+            token_counts[tok] = token_counts.get(tok, 0) + 1
 
     trial_dict = copy.deepcopy(masking_dict)
     trial_counters = dict(instance_counters)
@@ -886,7 +962,7 @@ def _mask_text_core(text: str, masking_dict: Dict, instance_counters: Dict,
     try:
         # Звання і слова, що лишаться відкритими, — заборонені як маски (див. _unmasked_residue)
         rank_residue, token_residue = _unmasked_residue(text, masking_dict, instance_counters, kept)
-        _cfg.AVOID_RANK_MASKS = frozenset(rank_residue)
+        _cfg.AVOID_RANK_MASKS = frozenset(rank_residue) | _combining_rank_bases(text)
         _surname.set_residue(token_residue)
         text = _mask_text_core_impl(text, masking_dict, instance_counters, kept)
     finally:
@@ -1180,6 +1256,13 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
         elif item['type'] == 'military_unit': replacement = mask_military_unit(item['number_part'], masking_dict, instance_counters)
         elif item['type'] == 'brigade_number':
             replacement = mask_brigade_number(item['full_text'], masking_dict, instance_counters)
+            # Слово з великої в масці бригади («5 Бригади», «2 БРИГАДИ») фаза
+            # ПІБ брала за прізвище чи ім'я: маска бригади зникала з тексту, і
+            # unmask не повертав номер (до 3.2.2). Маска — за токеном до кінця розбору
+            if replacement and any(ch.isupper() for ch in replacement):
+                token = "___CMASK" + _letters(len(custom_held)) + "___"
+                custom_held.append((token, replacement))
+                replacement = token
         elif item['type'] == 'date':
             replacement = mask_date(item['full_text'], masking_dict, instance_counters)
         elif item['type'] == 'date_text':
@@ -1275,7 +1358,13 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
                 rank_span, adjacent_pib = locate_rank_and_pib(current_line_for_parsing, rank, pib)
                 if rank_span is None:
                     rank_span = locate_words_before(current_line_for_parsing, rank, pib_span[0])
+                # Між словами звання — лише пробіли: unmask шукає звання саме
+                # так. «капітану 2-го|рангу» (слова в різних клітинках) до 3.2.2
+                # маскувалось, а назад не поверталось
+                if rank_span is not None and any(sep.strip() for sep in rank_span[2]):
+                    rank_span = None
                 if rank_span is not None:
+                    rank, rank_span = _widen_rank(current_line_for_parsing, rank, rank_span)
                     token = _hold("RANK", functools.partial(_mask_rank_in_line, rank, rank_span[2],
                                                             masking_dict, instance_counters))
                     current_line_for_parsing = _replace_span(current_line_for_parsing, rank_span, token)

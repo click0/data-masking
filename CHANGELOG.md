@@ -6,6 +6,82 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Compatibility
+- Masks are the same as in 3.2.1 except where 3.2.1 left data open or
+  produced text that could not be restored (see below). Mappings made by
+  earlier versions are unmasked as before.
+- `Доповів Юлія ПЕТРЕНКО`, `Виконавець Олег КОВАЛЬ`: a first name with a
+  SURNAME in capitals is a complete name, and the word before it is no
+  longer masked as a surname. The surname now gets a surname mask (it used
+  to get the mask of a patronymic).
+- A rank whose words stand in different table cells (`капітану 2-го|рангу`)
+  is no longer masked: it could not be restored.
+- `повагою` and `рангу` are added to the words that are never part of a
+  name (`dictionaries.non_name_words` in `config.yaml`). A private copy of
+  that list needs the same words to give the same result.
+
+### Fixed — data left unmasked
+- The rank written as in the law, without `-го` (`капітан 1 рангу`,
+  `капітана 2 рангу`, `КАПІТАНУ 3 РАНГУ`), was not recognised and stayed
+  open. It is now the same rank as `капітан 1-го рангу`; the spelling of
+  the document is kept in the mapping (`"exact"`) and comes back exactly.
+  3.2.0 and earlier ignore that key and restore such a rank with `-го`.
+- First name and SURNAME in quotes (`Доповів "Юлія ПЕТРЕНКО"`,
+  `відповідальний „Галина ПЕТРЕНКО“`, `«Ярослав ПЕТРЕНКО»`): the first name
+  stayed open, and so did the surname unless it was masked elsewhere in the
+  document. Two capitalised words in quotes without a known first name are
+  still a title (`«Золота Зірка»`).
+- Lines that start with `Згідно…`, `Відповідно…` or `На підставі…` were
+  parsed only when they had a rank or a patronymic. A known first name next
+  to a surname is now enough: `Згідно з рапортом Петренка Івана`,
+  `згідно з рапортом «Олена СИДОРОВА»`. Legal preambles without a person
+  (`Згідно з Указом Президента України`) are left as they are.
+- A lone surname after a rank followed by another person's full name
+  (`старший матрос Хмара, Мельник Сергій Іванович`,
+  `старший сержант ГНАТЮК | БІЛИЙ Ярослав Дмитрович`, or the same across a
+  line break): the three words after the rank were taken for one name, the
+  second surname was masked as a first name, and the patronymic stayed
+  open.
+- `Дорошенко Максим<tab>Максим ДОРОШЕНКО` after a rank: the second first
+  name was masked as a patronymic and the SURNAME after it stayed open.
+- A name after a slash that follows a number
+  (`наказ № 12/Петренку Івану Петровичу`) and a first name after a dash
+  glued to initials (`Мороз Д.Д.—Дмитро МОРОЗ`) stayed open.
+- `З ПОВАГОЮ М.І. БОНДАР` in one line: the word before the initials was
+  masked as the surname, and the surname after them stayed open.
+
+### Fixed — unmasking did not restore the original
+- A first name typed right after a number (`№430Петру Сергійовичу`) was
+  taken for the letter index of the number and then masked again as a name;
+  the number came back wrong. A letter index is now only capitals or only
+  small letters (`№ 45-ОС`, `№ 123дск`, `№ 12/ОКП`). An initial after a
+  slash (`№БР57-К/І.Литвина`, `№БР908-К/Б. Василівну`) is not an index
+  either.
+- A rank whose first word is glued to the text before it
+  (`2047/старший матрос`, `М.О.—старшим матросом`): only the last word was
+  masked, and the two words together were read back as another rank.
+- A word that forms a longer rank with the mask (`старший капітан` masked
+  as `старший лейтенант`) made the rank unrecoverable. Such a mask is no
+  longer chosen.
+- A rank at the end of a line right after another rank
+  (`капітана 3-го рангу СТАРШОГО ЛЕЙТЕНАНТА`): its first word was masked as
+  a surname, and the rest of it was later taken for the mask of another
+  rank.
+- A word of a rank of several words was taken into a name
+  (`Морозу Головному майстер-сержанту`): the rank lost its first word.
+- `підполковнику медичної служби юстиції`: the second service phrase
+  disappeared from the masked text.
+- A capitalised word in the name of a brigade (`5 Бригади Василю
+  Петровичу`, `2 БРИГАДИ`) was masked as a surname or a first name, and the
+  brigade number was not restored.
+- The mask of a number with letters could be equal to such a number left
+  open in the text (`капітану 3-го рангу … наказ № 4-го` masked as
+  `№ 3-го`): the wrong occurrence was restored.
+- A mask was found inside a word that continues after an apostrophe: with
+  the mask `Любов` in the mapping, `Любов'ю` in the text got another
+  person's name. On the masking side, `Ю.Мар'яниВасильович` (words glued
+  together) no longer has `Мар` masked as a surname.
+
 ### Changed — release pipeline
 - A release no longer needs a tag made by hand. Running the Release workflow
   on `main` with the version (Actions → Release → Run workflow, field

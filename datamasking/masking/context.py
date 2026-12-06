@@ -122,7 +122,13 @@ def has_full_pib(words: List[str]) -> bool:
 # Літери в номері — індекс («№ 123дск», «№ 45-ОС», «№ 12/ОКП»): до п'яти літер
 # і до кінця слова. До 3.2.1 у «№764Сидоренко О.» і «№ 907/Поліщуку» номером
 # було й прізвище: воно маскувалось двічі, і unmask його не повертав
-_INDEX = r"[А-Яа-яІіЇїЄєҐґA-Za-z]{1,5}(?![А-Яа-яІіЇїЄєҐґA-Za-z'’ʼ])"
+# Індекс — лише великими («ОС», «ОКП») або лише малими («дск», «п») літерами:
+# у «№430Петру Сергійовичу» «Петру» — ім'я. До 3.2.2 воно входило в номер,
+# далі маскувалось як ім'я, і unmask не знаходив маску номера
+# Одна велика літера після «/» з крапкою перед словом з великої
+# («№БР57-К/І.Литвина», «№БР908-К/Б. Василівну») — ініціал, а не індекс
+_INDEX = (r"(?-i:[А-ЯІЇЄҐA-Z]{1,5}|[а-яіїєґa-z]{1,5})(?![А-Яа-яІіЇїЄєҐґA-Za-z'’ʼ])"
+          r"(?!(?<=/[А-ЯІЇЄҐ])\.\s?(?-i:[А-ЯІЇЄҐ][а-яіїєґ'’ʼ]))")
 
 
 def analyze_number_sign_context(text: str, match: re.Match) -> Optional[Dict]:
@@ -205,6 +211,9 @@ _GLUE_RE = re.compile(
     # до нього й відкритим)
     r',(?=[^\W\d])'
     r'|(?<=[^\W\d])[:=+—–•№\\*#~→…!?<>%&@^$](?=[^\W\d])'
+    # Тире впритул після крапки, дужки чи лапки («Мороз Д.Д.—Дмитро МОРОЗ»):
+    # до 3.2.2 «Д.Д.—Дмитро» було одним словом, і ім'я лишалось відкритим
+    r'|(?<=[^\w\s])[—–](?=[^\W\d])'
     r'|(?<=[^\s/])/(?=[^\W\d]{2}|[А-ЯІЇЄҐ]\.)'
     # Число впритул перед словом («1991старшого матроса») — теж окреме слово
     r'|(?<=\d)(?=[^\W\d_])'
@@ -223,11 +232,15 @@ _BULLET_RE = re.compile(
 
 def _glue_space(m: "re.Match[str]") -> str:
     # «/» у слові з цифрою — частина номера («№ 957/ШТАБ», «№БР-7/5-К/2»);
-    # службовий токен («___PIB_MASKED_2___») — не номер
+    # службовий токен («___PIB_MASKED_2___») — не номер. Слово з великої
+    # літери («№ 12/Петру Сергійовичу») чи ініціал після «/» — не індекс
+    # номера (див. _INDEX), а нове слово: до 3.2.2 таке ім'я лишалось відкритим
     if m.group(0) == '/':
         word = m.string[:m.start()].rsplit(None, 1)[-1:]
         if word and not word[0].endswith('___') and any(ch.isdigit() for ch in word[0]):
-            return '/'
+            following = m.string[m.end():m.end() + 2]
+            if not (len(following) == 2 and following[0].isupper() and (following[1].islower() or following[1] == '.')):
+                return '/'
     return m.group(0) + ' '
 
 
@@ -285,6 +298,13 @@ def fold_rank_homoglyphs(text: str) -> str:
 
 
 _LATIN_RE = re.compile(r"[A-Za-z]")
+_RANK_NUMBER_RE = re.compile(r"(?<![\w-])([123])\s+(рангу)(?![\w-])")
+
+
+def fold_rank_spelling(text: str) -> str:
+    """fold_rank_homoglyphs і запис «капітан 1 рангу» як у переліку форм —
+    «капітан 1-го рангу» (точне написання зберігає mapping, ключ «exact»)."""
+    return _RANK_NUMBER_RE.sub(r"\1-го \2", fold_rank_homoglyphs(text))
 _WORD_OR_GAP_RE = re.compile(r"\S+")
 
 
@@ -355,14 +375,23 @@ def looks_like_pib_line(line: str) -> bool:
     # («Наказ Міністерства…») відсікає parse_hybrid_line (bad_words)
     if has_rank: return True
 
+    # «Згідно…», «Відповідно…», «На підставі…» — зачин із назвами актів і
+    # установ з великої літери, тож двох слів з великої тут замало. Відоме ім'я
+    # поруч з іншим таким словом («Згідно з рапортом Петренка Івана», «…Олег
+    # КОВАЛЬ») — особа; до 3.2.2 ім'я в такому рядку лишалось відкритим
     exclude_starts = ['відповідно', 'згідно', 'на підставі']
     for start in exclude_starts:
-        if line_lower.startswith(start): return False
+        if line_lower.startswith(start): return _known_name_next_to_name(words)
 
     if len(line_clean) < 100:
         legal_terms = ['статуту', 'кодексу', 'закону', 'указу']
         for term in legal_terms:
             if term in line_lower: return False
+
+    # У лапках два слова з великої — частіше назва («Золота Зірка»), але
+    # відоме ім'я з прізвищем КАПСОМ («Юлія ПЕТРЕНКО») — особа; до 3.2.2
+    # такий підпис у лапках лишався відкритим
+    if _quoted_name_and_caps_surname(words): return True
 
     capitalize_sequence = 0
     max_sequence = 0
@@ -385,6 +414,39 @@ def looks_like_pib_line(line: str) -> bool:
     if re.search(r'\b\d{10}\b|\b\d{9}\b|[А-ЯA-Z]{2}\s*-?\s*\d{6}\b', line_clean): return True
     return False
 
+def _is_given_name(word: str) -> bool:
+    """Відоме ім'я з великої літери (не капсом)."""
+    return len(word) > 2 and word[0].isupper() and word[1:].islower() and looks_like_name(word) \
+        and analyze_name(word).known
+
+
+def _known_name_next_to_name(words: List[str]) -> bool:
+    """Відоме ім'я поруч зі словом, схожим на прізвище: «Петренка Івана»,
+    «Іван ПЕТРЕНКО». Слово перед іменем не має закінчувати речення."""
+    clean = [_strip_word(w) for w in words]
+    for i, word in enumerate(clean):
+        if not _is_given_name(word):
+            continue
+        before = clean[i - 1] if i > 0 and not ends_clause(words[i - 1]) else ""
+        after = clean[i + 1] if i + 1 < len(clean) and not ends_clause(words[i]) else ""
+        for other in (before, after):
+            if len(other) > 2 and other[0].isupper() and looks_like_name(other):
+                return True
+    return False
+
+
+def _quoted_name_and_caps_surname(words: List[str]) -> bool:
+    """«"Юлія ПЕТРЕНКО"»: після відкривної лапки — відоме ім'я, за ним прізвище капсом."""
+    for word, following in zip(words, words[1:]):
+        if word.lstrip(',.!?;:')[:1] not in _cfg.QUOTE_CHARS + _cfg.APOSTROPHE_CHARS:
+            continue
+        surname = _strip_word(following)
+        if _is_given_name(_strip_word(word)) and len(surname) > 2 and _caps_word(surname) \
+                and looks_like_name(surname) and not is_patronymic_word(surname):
+            return True
+    return False
+
+
 def _caps_line_has_known_name(words: List[str]) -> bool:
     """У рядку капсом є відоме ім'я поруч із іншим словом-кандидатом
     («КОВАЛЬ ТЕТЯНА — ІВАНОВ ПЕТРО») — це перелік осіб, а не заголовок."""
@@ -398,16 +460,20 @@ def _caps_line_has_known_name(words: List[str]) -> bool:
     return False
 
 
-def _rank_tail_length(words_after: List[str]) -> int:
+def _rank_tail_length(words_after: List[str], service_taken: bool = False) -> int:
     """Скільки слів після звання належать до нього: «медичної служби»,
-    «юстиції», «у відставці», «запасу» …"""
+    «юстиції», «у відставці», «запасу» … *service_taken* — рід служби вже є
+    в самій формі звання («підполковник медичної служби»)."""
     additional_words = 0
-    if len(words_after) >= 2:
-        two_words = ' '.join(words_after[:2])
-        if two_words == 'медичної служби':
-            additional_words += 2
-            words_after = words_after[2:]
-    if words_after and words_after[0] == 'юстиції':
+    # Один рід служби, як його й розбирає extract_base_rank: до 3.2.2 у
+    # «підполковнику медичної служби юстиції» до звання входили обидва, а
+    # маска мала лише перший — «юстиції» з тексту зникало
+    if service_taken:
+        pass
+    elif len(words_after) >= 2 and ' '.join(words_after[:2]) == 'медичної служби':
+        additional_words += 2
+        words_after = words_after[2:]
+    elif words_after and words_after[0] == 'юстиції':
         additional_words += 1
         words_after = words_after[1:]
     if words_after and words_after[0] in ['у', 'в', 'на']:
@@ -451,12 +517,23 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
         norm = fold_rank_homoglyphs(normalize_string(strip_word(part, leading_punct=True)))
         if not norm:
             continue
+        # «капітан 1 рангу» — так звання записано в законі; у переліку форм
+        # воно «капітан 1-го рангу». До 3.2.2 запис без «-го» званням не
+        # вважався і лишався відкритим
+        if norm in ('1', '2', '3') and i + 1 < len(parts) \
+                and normalize_string(strip_word(parts[i + 1], leading_punct=True)) == 'рангу':
+            norm += '-го'
         if chunks:
             char_tok.append(-1)
         tok_start.add(len(char_tok))
         char_tok.extend([i] * len(norm))
         chunks.append(norm)
-    normalized_line = ' '.join(chunks)
+    # Пробіл у кінці: звання шукається як «форма + пробіл», і звання в кінці
+    # рядка інакше не знаходилось — у «капітана 3-го рангу СТАРШОГО
+    # ЛЕЙТЕНАНТА» «СТАРШОГО» до 3.2.2 маскувалось як прізвище, а відкрите
+    # «ЛЕЙТЕНАНТА» unmask брав за маску іншого звання
+    normalized_line = ' '.join(chunks) + ' '
+    char_tok.append(-1)
 
     pib_start_index = -1
     found_rank = None
@@ -477,7 +554,8 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
             if rank_index in tok_start and char_tok[end] == -1:
                 first_tok = char_tok[rank_index]
                 last_tok = char_tok[rank_index + len(rank_form) - 1]
-                additional_words = _rank_tail_length(normalized_line[rank_index + len(rank_pattern):].split())
+                additional_words = _rank_tail_length(normalized_line[rank_index + len(rank_pattern):].split(),
+                                                     rank_form.endswith(('медичної служби', 'юстиції')))
                 rank_matches.append((rank_index, rank_form, first_tok, last_tok - first_tok + 1 + additional_words))
             rank_index = normalized_line.find(rank_pattern, rank_index + 1)
 
@@ -507,8 +585,15 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
     # капітану про виконання» лишалось відкритим цілком (звання знайдено,
     # після нього ПІБ немає, а ПІБ перед ним не розглядався)
     rank_tokens: Set[int] = set()
-    for _r_index, _r_form, r_first, r_count in rank_matches:
+    # Слова звань із кількох слів — ніколи не слова ПІБ («Морозу Головному
+    # майстер-сержанту»: до 3.2.2 «Головному» маскувалось як по батькові, а
+    # звання лишалось без першого слова, і unmask його не відновлював).
+    # Звання з одного слова може бути прізвищем (Майор, Сотник)
+    multiword_rank_tokens: Set[int] = set()
+    for _r_index, r_form, r_first, r_count in rank_matches:
         rank_tokens.update(range(r_first, r_first + r_count))
+        if len(r_form.split()) > 1:
+            multiword_rank_tokens.update(range(r_first, r_first + r_count))
     starts = []
     if pib_start_index != -1:
         starts.append((pib_start_index, True))
@@ -530,7 +615,7 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
     pib = None
     strong_only = False
     for start, after_rank in starts:
-        pib_words = _extract_pib_words(parts, start, after_rank)
+        pib_words = _extract_pib_words(parts, start, after_rank, multiword_rank_tokens)
         if not pib_words:
             continue
         # Посада чи назва підрозділу капсом без по батькові — не ПІБ (v3.1.17).
@@ -544,13 +629,17 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
         # слів, і справжнє по батькові лишалось відкритим, а прізвище
         # маскувалось як ім'я. Якщо наступне за вікном слово — по батькові,
         # вікно зсувається на нього (v3.1.13)
-        if (not after_rank and len(pib_words) == 3 and start + 3 < len(parts)
+        # Після звання так само: «старший матрос Хмара, Мельник Сергій
+        # Іванович» — перше слово є прізвищем особи зі званням, а три наступні
+        # — інша особа. До 3.2.2 вікно лишалось на місці: «Мельник» діставало
+        # маску імені, «Сергій» — по батькові, а «Іванович» лишалось відкритим
+        if (len(pib_words) == 3 and start + 3 < len(parts)
                 and not is_patronymic_word(pib_words[2], pib_words[1])
                 and not is_patronymic_word(pib_words[1], pib_words[0])
                 and looks_like_name(parts[start + 3]) and is_patronymic_word(parts[start + 3], pib_words[2])):
-            shifted = _extract_pib_words(parts, start + 1, after_rank)
+            shifted = _extract_pib_words(parts, start + 1, False, multiword_rank_tokens)
             if len(shifted) == 3:
-                pib_words = shifted
+                pib_words = pib_words[:1] if after_rank else shifted
         # Закінчення слів не відповідають ролям («Маскувальником Імітаційного»,
         # «Старшого Петро») — не ПІБ (v3.1.17)
         if not roles_plausible(pib_words, after_rank):
@@ -703,13 +792,16 @@ def _rank_word_as_surname(word: str, next_word: Optional[str]) -> bool:
 _OPENING = '([{<«„“'
 
 
-def _extract_pib_words(parts, start: int, after_rank: bool):
+def _extract_pib_words(parts, start: int, after_rank: bool, blocked: Optional[Set[int]] = None):
     pib_words = []
     for idx, word in enumerate(parts[start:start + 3]):
         # Відкривна дужка чи лапка посеред ПІБ починає нове («Доповів [Петро
         # БІЛИЙ]»): до 3.2.1 «Доповів Петро БІЛИЙ» бралось як одне ПІБ, у
         # тексті не знаходилось, і рядок лишався відкритим цілком
         if idx > 0 and word[:1] in _OPENING:
+            break
+        # Слово звання з кількох слів — не слово ПІБ
+        if idx > 0 and blocked and start + idx in blocked:
             break
         clean = strip_word(word)
         if looks_like_name(word):
@@ -732,5 +824,23 @@ def _extract_pib_words(parts, start: int, after_rank: bool):
         first, second, third = (unicodedata.normalize("NFC", w) for w in pib_words)
         if (second.isupper() and first[1:].islower() and third[1:].islower()
                 and not is_patronymic_word(third, second)):
+            pib_words = pib_words[:2]
+    # «Доповів Юлія ПЕТРЕНКО», «Виконавець Олег КОВАЛЬ»: відоме ім'я з
+    # прізвищем капсом — уже повне ПІБ, слово перед ним до нього не належить.
+    # До 3.2.2 воно маскувалось як прізвище, а справжнє прізвище — як по батькові
+    if len(pib_words) == 3 and not after_rank:
+        first, second, third = (unicodedata.normalize("NFC", w) for w in pib_words)
+        if (_is_given_name(second) and _caps_word(third) and not _caps_word(first)
+                and not _is_given_name(first) and not is_patronymic_word(third, second)):
+            return []
+    # «Дорошенко Максим<таб>Максим ДОРОШЕНКО»: третє слово — відоме ім'я, а
+    # за ним прізвище капсом — це наступна особа. До 3.2.2 друге «Максим»
+    # маскувалось як по батькові, а прізвище після нього лишалось відкритим
+    if len(pib_words) == 3 and start + 3 < len(parts) and not ends_clause(parts[start + 2]):
+        third = unicodedata.normalize("NFC", pib_words[2])
+        following = unicodedata.normalize("NFC", _strip_word(parts[start + 3]))
+        if (_is_given_name(third) and not is_patronymic_word(third, pib_words[1])
+                and len(following) > 2 and _caps_word(following) and looks_like_name(following)
+                and not is_patronymic_word(following, third)):
             pib_words = pib_words[:2]
     return pib_words
