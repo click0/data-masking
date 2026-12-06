@@ -25,7 +25,7 @@ jobs:
         run: |
           python -m py_compile data_masking.py unmask_data.py diagnose_mapping.py rank_data.py __main__.py
           python -m py_compile .github/scripts/release_notes.py .github/scripts/release_request.py
-          python -m compileall datamasking/ modules/ masking/ unmasking/ tests/ -q
+          python -m compileall datamasking/ modules/ masking/ unmasking/ tests/ fuzz/ -q
 
       - name: Install flake8
         run: pip install flake8
