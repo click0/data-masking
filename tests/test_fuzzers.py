@@ -164,6 +164,22 @@ class TestCommandLine:
         for name in DEFAULT_SIZES:
             assert f"=== {name}: 1 documents" in out
 
+    @pytest.mark.parametrize("name", sorted(SIZES))
+    def test_dump_prints_the_document_of_a_finding(self, name, capsys):
+        assert main([name, "--seed", "4", "--dump", "2"]) == 0
+        first = capsys.readouterr().out
+        assert first.strip()
+        assert main([name, "--seed", "4", "--dump", "2"]) == 0
+        assert capsys.readouterr().out == first
+        assert "=== summary ===" not in first
+
+    def test_dump_is_the_document_the_fuzzer_checks(self, capsys):
+        # Документ №2 із --dump — той самий, що третій документ генератора
+        rng = random.Random(4)
+        expected = [glue.make_doc(rng)[0] for _ in range(3)][2]
+        assert main(["glue", "--seed", "4", "--dump", "2"]) == 0
+        assert capsys.readouterr().out == expected
+
     def test_show(self, capsys):
         assert main(["show", r"майор Петренко\nІПН 1234567890"]) == 0
         out = capsys.readouterr().out

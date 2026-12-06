@@ -15,7 +15,7 @@ from typing import Dict, Optional, Tuple, Callable
 from datamasking.masking import constants as _cfg
 from datamasking.masking import surname as _surname
 from datamasking.masking.helpers import add_to_mapping, get_deterministic_seed, _apply_original_case
-from datamasking.masking.context import extract_base_rank, fold_rank_homoglyphs
+from datamasking.masking.context import extract_base_rank, fold_rank_spelling
 
 
 def mask_military_unit(original: str, masking_dict: Dict, instance_counters: Dict) -> str:
@@ -547,7 +547,7 @@ def mask_rank_preserve_case(original_text: str, masking_dict: Dict, instance_cou
     """
     base_rank_text, additional_words = extract_base_rank(original_text)
     # Латинські літери-двійники («cтарший лейтенант») — як кириличні
-    folded = fold_rank_homoglyphs(base_rank_text)
+    folded = fold_rank_spelling(base_rank_text)
     base_male_form, detected_case, gender = get_rank_info(folded)
 
     if not base_male_form:

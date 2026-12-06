@@ -12,7 +12,7 @@ Findings:
 import random
 import traceback
 from collections import Counter
-from typing import Callable
+from typing import Callable, Dict, Tuple
 
 from . import common as F
 from . import glue, soup
@@ -24,20 +24,34 @@ FLAGS = ["MASK_NAMES", "MASK_SURNAMES", "MASK_PATRONYMICS", "MASK_DOCUMENT_NUMBE
          "PRESERVE_CASE", "RANK_LINE_BREAK_FIX", "VALIDATE_IPN_CHECKSUM"]
 
 
+def make_case(rng, saved: Dict[str, bool]) -> Tuple[Dict[str, bool], str]:
+    """(values of the switches, text)."""
+    combo = {f: (rng.random() < 0.7) if saved[f] else (rng.random() < 0.3) for f in FLAGS}
+    if rng.random() < 0.3:
+        combo = dict(saved)
+        combo[rng.choice(FLAGS)] = not saved[rng.choice(FLAGS)]
+    if rng.random() < 0.5:
+        people = [F.person(rng) for _ in range(3)]
+        text = "\n".join(glue.make_line(rng, people)[0] for _ in range(rng.randint(2, 8))) + "\n"
+    else:
+        text = soup.soup(rng)
+    return combo, text
+
+
+def document(rng) -> str:
+    """The text of the next case, with the switches that differ from the defaults in the first line."""
+    saved = {f: getattr(C, f) for f in FLAGS}
+    combo, text = make_case(rng, saved)
+    changed = {f: combo[f] for f in FLAGS if combo[f] != saved[f]}
+    return f"# switches changed: {changed}\n{text}"
+
+
 def run(n: int, seed: int, cap: int = 12, out: Callable[[str], None] = print) -> Counter:
     rng = random.Random(seed)
     report = F.Report(cap, out)
     saved = {f: getattr(C, f) for f in FLAGS}
     for i in range(n):
-        combo = {f: (rng.random() < 0.7) if saved[f] else (rng.random() < 0.3) for f in FLAGS}
-        if rng.random() < 0.3:
-            combo = dict(saved)
-            combo[rng.choice(FLAGS)] = not saved[rng.choice(FLAGS)]
-        if rng.random() < 0.5:
-            people = [F.person(rng) for _ in range(3)]
-            text = "\n".join(glue.make_line(rng, people)[0] for _ in range(rng.randint(2, 8))) + "\n"
-        else:
-            text = soup.soup(rng)
+        combo, text = make_case(rng, saved)
         changed = [f for f in FLAGS if combo[f] != saved[f]]
         for f, v in combo.items():
             setattr(C, f, v)

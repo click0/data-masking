@@ -19,6 +19,24 @@ def _run(name: str, n: int, seed: int, cap: Optional[int]) -> Counter:
     return {"people": people, "numbers": numbers, "glue": glue, "flags": flags}[name].run(n, seed, **extra)
 
 
+def _document(name: str, number: int, seed: int) -> str:
+    """Document *number* (as in «[leak doc17]») of a fuzzer run with *seed*."""
+    import random
+    from . import common, flags, glue, numbers, soup
+    make = {
+        "people": lambda rng: common.make_doc(rng)[0],
+        "numbers": lambda rng: numbers.make_doc(rng)[0],
+        "glue": lambda rng: glue.make_doc(rng)[0],
+        "flags": flags.document,
+        **soup.GENERATORS,
+    }[name]
+    rng = random.Random(seed)
+    text = ""
+    for _ in range(number + 1):
+        text = make(rng)
+    return text
+
+
 def _summary(results: Dict[str, Counter]) -> None:
     print("\n=== summary ===")
     for name, kinds in results.items():
@@ -47,6 +65,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         p.add_argument("-n", type=int, default=DEFAULT_SIZES[name], help="documents (default: %(default)s)")
         p.add_argument("--seed", type=int, default=1, help="the same seed gives the same documents (default: 1)")
         p.add_argument("--cap", type=int, default=None, help="findings of one kind to print")
+        p.add_argument("--dump", type=int, default=None, metavar="DOC",
+                       help="print document DOC of this seed (the number from «[leak doc17]») and exit")
 
     p = sub.add_parser("all", help="every fuzzer, then a summary")
     p.add_argument("--seed", type=int, default=1)
@@ -76,6 +96,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
     if args.command in helps:
+        if args.dump is not None:
+            sys.stdout.write(_document(args.command, args.dump, args.seed))
+            return 0
         kinds = _run(args.command, args.n, args.seed, args.cap)
         _summary({args.command: kinds})
         return 0
