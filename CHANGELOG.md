@@ -22,6 +22,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Publishing from a tag (a release drafted in the GitHub form, or a pushed
   tag) works as before.
 
+### Added — development tools
+- The fuzzers that found the problems fixed in 3.1.x–3.2.x are now part of
+  the repository: `python -m fuzz --help`, described in `fuzz/README.md`.
+  They generate documents (realistic orders, numbers of every kind, names
+  behind list markers and labels, random token soup, edited example
+  documents, random combinations of the masking switches), mask and unmask
+  them, and report crashes, hangs, text that is not restored exactly and
+  data left open. A failing document is reduced to its smallest failing
+  part. `DM_REPO=<path>` runs the same documents against another version,
+  and `corpus` / `corpus-diff` show where two versions mask differently.
+  The directory is not part of the wheel or the sdist.
+
 ## [3.2.1] - 2026-11
 
 Patch release with the results of the fifth bug hunt after 3.2.0. It fixes

@@ -93,6 +93,16 @@ pip install -e ".[full]" && pip install -r requirements-dev.txt
    для його версії немає або під `[Unreleased]` ще лишилися записи (секцію
    забули перейменувати).
 
+## Фуззери
+
+Фуззери рушія лежать у репозиторії — `fuzz/` (`python -m fuzz --help`,
+опис — `fuzz/README.md`). Пошук помилок починати з них (`python -m fuzz all
+--seed <новий>`), а не писати генератори заново в тимчасовій теці: вона
+зникає разом із контейнером. Новий генератор чи режим — одразу в `fuzz/`,
+тим самим PR, що й виправлення. Знахідка — тест у
+`tests/test_fuzz_findings<N>.py` разом із виправленням. Порівняння з
+попередньою версією — `git worktree add` + `DM_REPO=<шлях>`.
+
 ## Архітектура (коротко)
 
 - Пакет `datamasking/`: `masking/` (рушій, `surname.py` — синтетичні прізвища з
@@ -101,6 +111,8 @@ pip install -e ".[full]" && pip install -r requirements-dev.txt
 - Кореневі `masking/`, `unmasking/`, `modules/`, `rank_data.py` — **shim-и**
   зворотної сумісності (DeprecationWarning), у wheel не потрапляють;
   видаляються у 4.0.0 (так і сказано в тексті попередження).
+- `fuzz/` — фуззери (інструмент розробника): у wheel і sdist не потрапляє,
+  `tests/test_fuzzers.py` тримає їх робочими.
 - `datamasking/__init__.py` навмисно легкий (без faker) — `diagnose` має
   лишатись stdlib-only.
 - Mapping-файли: unmask залежить лише від mapping, не від алгоритму маскування,
