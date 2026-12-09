@@ -1423,8 +1423,9 @@ def _main(argv=None) -> int:
     password = None
     if getattr(args, 'encrypt', False) and not is_encryption_available():
         # Ядро без extras: чиста помилка ДО запису файлів, а не traceback
-        print("Error: --encrypt requires the 'cryptography' package "
-              '(pip install "data-masking[security]")')
+        # Сам пакет cryptography, а не пакет із extras за назвою: у PyPI його
+        # немає, і така команда нічого не встановила б (до 3.2.2)
+        print("Error: --encrypt requires the 'cryptography' package (pip install cryptography)")
         return EXIT_ERROR
     if SECURITY_AVAILABLE and getattr(args, 'encrypt', False):
         password, pw_error = _resolve_password(args, config, logger)
@@ -1434,7 +1435,7 @@ def _main(argv=None) -> int:
                 logger.error(pw_error)
             return EXIT_USAGE
     elif getattr(args, 'encrypt', False):
-        print('Error: --encrypt requires the \'cryptography\' package (pip install "data-masking[security]")')
+        print("Error: --encrypt requires the 'cryptography' package (pip install cryptography)")
         return EXIT_ERROR
 
     is_json = input_path.suffix.lower() == '.json'

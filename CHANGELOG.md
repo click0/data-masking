@@ -82,6 +82,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   person's name. On the masking side, `Ю.Мар'яниВасильович` (words glued
   together) no longer has `Мар` masked as a surname.
 
+### Fixed — installation hints
+- The error shown when `--encrypt` is used without the `cryptography`
+  package, and `docs/config-examples/README.md`, advised
+  `pip install "data-masking[security]"` / `"data-masking[full]"`. The
+  package is not published on PyPI, so that command installs nothing. They
+  now say `pip install cryptography`, like the other messages do. The
+  package itself is installed from the release files or from the source
+  directory (`docs/INSTALL.md`).
+
 ### Changed — release pipeline
 - A release no longer needs a tag made by hand. Running the Release workflow
   on `main` with the version (Actions → Release → Run workflow, field
