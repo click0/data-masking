@@ -365,3 +365,33 @@ class TestConfigAndEnv:
         assert ConfigLoader().load().system.hash_algorithm == "sha256"
         (tmp_path / "config.py").unlink()
         assert ConfigLoader().load().system.hash_algorithm == "blake2b"
+
+
+class TestEncryptWithoutCryptography:
+    """--encrypt без пакета cryptography: помилка до запису файлів і підказка,
+    яка справді щось встановлює. До 3.2.2 підказка радила пакет за назвою з
+    extras — у PyPI його немає."""
+
+    @pytest.mark.skipif(not mask_cli.SECURITY_AVAILABLE,
+                        reason="without the security module --encrypt is not an option at all")
+    def test_hint_names_the_missing_package(self, tmp_path, capsys, monkeypatch):
+        src = write_input(tmp_path)
+        monkeypatch.setattr(mask_cli, "is_encryption_available", lambda: False)
+        assert mask("-i", str(src), "-o", str(tmp_path / "out.txt"), "--encrypt") == 1
+        out = capsys.readouterr().out
+        assert "--encrypt requires the 'cryptography' package (pip install cryptography)" in out
+        assert "data-masking[" not in out and "Traceback" not in out
+        # Нічого не записано: ні тексту, ні mapping
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["in.txt"]
+
+    def test_no_hint_installs_the_package_by_name(self):
+        """Жодне повідомлення чи документ не радить `pip install data-masking…`
+        з індексу: пакет там не опубліковано. Пряме посилання на wheel релізу
+        (`… @ https://…`) — можна."""
+        import re
+        root = Path(__file__).resolve().parent.parent
+        files = [*root.glob("datamasking/**/*.py"), *root.glob("docs/**/*.md"), root / "README.md"]
+        by_name = re.compile(r"""pip install ["']?data[-_]masking(?![^"'\n`]*@)""")
+        found = [f"{path.relative_to(root)}: {m.group(0)}" for path in files if path.exists()
+                 for m in by_name.finditer(path.read_text(encoding="utf-8"))]
+        assert not found, found
