@@ -152,15 +152,16 @@ class MappingChain:
             The pass number (1-indexed) that was just added.
         """
         self._current_pass += 1
-        pass_entry = {
-            "pass": self._current_pass,
-            "version": masking_dict.get("version", __version__),
-            "mappings": copy.deepcopy(masking_dict.get("mappings", {})),
-            "instance_tracking": copy.deepcopy(
-                masking_dict.get("instance_tracking", {})
-            ),
-            "statistics": copy.deepcopy(masking_dict.get("statistics", {})),
-        }
+        # Усі ключі проходу, а не лише відомі: позначка «instance_case» (з
+        # 3.2.0 номери входжень маски рахуються без урахування регістру) у
+        # 3.2.0–3.2.1 сюди не потрапляла, unmask рахував входження проходу
+        # за точним регістром, і маска, що стоїть у тексті і звичайним
+        # регістром, і капсом («Шерамчук» / «ШЕРАМЧУК»), не відновлювалась
+        pass_entry = copy.deepcopy({k: v for k, v in masking_dict.items() if k != "timestamp"})
+        pass_entry["pass"] = self._current_pass
+        pass_entry.setdefault("version", __version__)
+        for key in ("mappings", "instance_tracking", "statistics"):
+            pass_entry.setdefault(key, {})
         self._passes.append(pass_entry)
         return self._current_pass
 

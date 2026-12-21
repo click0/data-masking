@@ -171,9 +171,19 @@ ANY_INSTANCE = 0
 
 
 def instance_original(instances: Dict[int, str], number: int) -> Optional[str]:
-    """Оригінал для входження *number* маски (або для будь-якого — ANY_INSTANCE)."""
+    """Оригінал для входження *number* маски (або для будь-якого — ANY_INSTANCE).
+
+    Входження понад записані — текст після маскування редагували (рядок
+    повторено, ім'я згадано ще раз): якщо всі записані входження цієї маски
+    мають один оригінал (регістр не рахується), це він. До 3.2.2 таке
+    входження лишалось маскою. Коли маску ділять різні оригінали, розрізнити
+    їх може лише номер — зайве входження не відновлюється."""
     value = instances.get(number)
-    return value if value is not None else instances.get(ANY_INSTANCE)
+    if value is None:
+        value = instances.get(ANY_INSTANCE)
+    if value is None and instances and len({str(v).lower() for v in instances.values()}) == 1:
+        value = instances[min(instances)]
+    return value
 
 
 def build_instance_map(masking_map: Dict) -> Dict[str, Dict[int, str]]:

@@ -7,9 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Compatibility
-- Masks are the same as in 3.2.1 except where 3.2.1 left data open or
-  produced text that could not be restored (see below). Mappings made by
-  earlier versions are unmasked as before.
+- Mappings made by earlier versions are unmasked as before, with two
+  corrections described below: a `--re-mask` chain written by 3.2.0–3.2.1 is
+  now restored fully, and an occurrence of a mask that the mapping does not
+  count is restored when the mask has one original.
+- Masks change in more documents than in the previous patch releases (78 of
+  the 617 documents of the test corpus): a document no longer gives one mask
+  to two different values, a first name gets the same mask in capitals and
+  in regular case, `Name Surname` pairs get a name mask and a surname mask
+  in the right places, and all case forms of a surname share one mask stem.
+  Where none of this applies, masks are the same as in 3.2.1.
 - `Доповів Юлія ПЕТРЕНКО`, `Виконавець Олег КОВАЛЬ`: a first name with a
   SURNAME in capitals is a complete name, and the word before it is no
   longer masked as a surname. The surname now gets a surname mask (it used
@@ -21,6 +28,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that list needs the same words to give the same result.
 
 ### Fixed — data left unmasked
+- A first name whose form looks like another kind of word made the whole
+  name stay open: the genitive of names in `-ита`, `-ата`, `-іта`
+  (`Рапорт Петренко Маргарити Іванівни`, `Коваля Микити Петровича`, `Ренати`,
+  `Злати`) was taken for an infinitive, the dative `Пахому` for an
+  adjective, the vocatives `Серафимо` and `Іполите` for verbs. A known first
+  name is now a name in every case form.
+- The first name `Ян` is two letters long, and words shorter than three
+  letters were never part of a name: in `Орел Ян Артемович` the first name
+  and the patronymic stayed open. A known first name of two letters is now
+  accepted.
+- A surname right after a rank that looks like an infinitive
+  (`сержанта Лопати Івана Петровича`) left the whole name open.
+- The mask of a first name could be another spelling of the same name
+  (`Сергей` masked as `Сергій`). Such a candidate is no longer used.
 - The rank written as in the law, without `-го` (`капітан 1 рангу`,
   `капітана 2 рангу`, `КАПІТАНУ 3 РАНГУ`), was not recognised and stayed
   open. It is now the same rank as `капітан 1-го рангу`; the spelling of
@@ -50,7 +71,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `З ПОВАГОЮ М.І. БОНДАР` in one line: the word before the initials was
   masked as the surname, and the surname after them stayed open.
 
+### Fixed — one person, one mask
+- `Іван Петренко`, `Ренаті Коваль`, `ЮХИМ ПЕТРЕНКО` (first name first, no
+  patronymic): the first name was masked as a surname and the surname as a
+  first name, so the same person had other masks than in
+  `Петренко Іван`. A known first name followed by a word that is not one is
+  now the first name.
+- A first name in capitals and the same name in regular case (`ЮХИМ` in a
+  heading, `Юхима` in the text) got two different mask names.
+- The case forms of many surnames got unrelated masks, so one person had
+  several surnames in the masked text: `Вовк` / `Вовка`, `Сорока` / `Сороки`
+  / `Сороці`, `Сало` / `Сала`, `Гай` / `Гая` / `Гаєм`, `Палій` / `Палія`,
+  `Кравець` / `Кравця`, `Заєць` / `Зайця`, `Орел` / `Орла`, `Садок` /
+  `Садка`, `Кисіль` / `Киселя`, the second part of `Дорошенко-Ґудзь` /
+  `Дорошенку-Ґудзю`, and `Коваль` / `Ковалю` when the dative came first.
+  When the nominative of the surname stands in the document, every other
+  form now takes the stem of its mask, in whatever order the forms appear.
+  Still not linked: `Швець` / `Шевця` and `Кіт` / `Кота`.
+- `майор Коваль<tab>Марко КОВАЛЬ`, `Ткач Йосип|Ткачем Йосипом Леонідовичем`,
+  `Скляр Данна,СКЛЯР ДАННИ САВІВНИ`: the surname of the next person in the
+  line was masked as the patronymic of the first one.
+
 ### Fixed — unmasking did not restore the original
+- `--re-mask N` (since 3.2.0): each pass of the chain lost the note that
+  occurrences of a mask are counted regardless of letter case. A mask that
+  stood in the text both in regular case and in capitals (a surname in a
+  heading and in the text) was restored wrongly, and the document did not
+  come back. New chains keep the note; chains written by 3.2.0–3.2.1 are
+  read correctly.
+- Masked text that was edited before unmasking — a line repeated, a name
+  mentioned once more: an occurrence beyond those counted in the mapping
+  stayed masked. It is now restored whenever the mask has one original.
+- Two different values of a document could get the same mask: two ranks
+  (`капітан-лейтенант` and `молодший лейтенант`), two case forms of a first
+  name (`Людмили` and `Людмилі`, `Іване` and `Івану`), two first names or
+  patronymics, two pairs of initials, two numbers. Only the order of the
+  text told them apart, so after lines of the masked text were moved they
+  were restored the other way round. Masks are now distinct within a
+  document as long as a free one exists.
+- A word of the document that stays open could become a mask when a quote
+  mark, a backtick or a hyphen followed it in the text — and unmasking then
+  replaced that word too. This is how the changelog of this project, which
+  quotes masks, failed to round-trip.
+- A rank in quotes whose mask was shared with another rank was restored as
+  that other rank; such a rank is now left as it is.
+- `Н.СТАРШОГО ЛЕЙТЕНАНТА`: the first word of the rank was masked as a
+  surname with an initial. `Сержанту СТАРШИЙ`: with the surname `Старший`
+  known, the first word of a rank mask (`Старшому сержанту`) was masked as
+  that surname. `№БР-174/99-К/П.К. Андріївну`: the initial was taken for the
+  letter index of the number.
 - A first name typed right after a number (`№430Петру Сергійовичу`) was
   taken for the letter index of the number and then masked again as a name;
   the number came back wrong. A letter index is now only capitals or only
@@ -118,6 +187,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   part. `DM_REPO=<path>` runs the same documents against another version,
   and `corpus` / `corpus-diff` show where two versions mask differently.
   The directory is not part of the wheel or the sdist.
+- Four fuzzers look where the first ones do not: `morph` (every kind of
+  surname, every known first name and a wide list of patronymics in every
+  case — leaks, roles, one mask per person), `edits` (masked text with lines
+  deleted, moved, repeated or marked up before unmasking), `files` (both
+  command lines on files: line ends, encodings, JSON, `--encrypt`,
+  `--re-mask`, `--only`) and `broken` (damaged mappings, files that are not
+  text, arguments that make no sense — always an exit code, never a
+  traceback).
 
 ## [3.2.1] - 2026-11
 

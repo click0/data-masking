@@ -53,7 +53,8 @@ def bench(lines: int = 2000, people: int = 300, repeat: int = 3, out: Callable[[
 def corpus_documents(generated: int = 600) -> List[List[str]]:
     """[name, text] of a fixed corpus: the repository's own texts and generated documents."""
     paths = sorted(ROOT.glob("input_example*.txt")) + sorted(ROOT.glob("tests/fixtures/**/*.txt"))
-    paths += sorted(ROOT.glob("docs/**/*.md")) + [ROOT / "README.md"]
+    # The changelog quotes every text that once went wrong: the hardest document of the repository
+    paths += sorted(ROOT.glob("docs/**/*.md")) + [ROOT / "README.md", ROOT / "CHANGELOG.md"]
     documents = []
     for path in paths:
         try:

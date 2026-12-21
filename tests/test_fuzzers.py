@@ -21,19 +21,22 @@ if not (ROOT / "fuzz" / "__main__.py").exists():
     pytest.skip("the fuzzers are not part of the sdist", allow_module_level=True)
 sys.path.insert(0, str(ROOT))
 
-from fuzz import common, flags, glue, numbers, people, soup, tools  # noqa: E402
+from fuzz import broken, common, edits, files, flags, glue, morph, numbers, people, soup, tools  # noqa: E402
 from fuzz.__main__ import DEFAULT_SIZES, main  # noqa: E402
 
 # Скільки документів у цьому тесті: щоб увесь файл ішов кілька секунд
-SIZES = {"people": 25, "numbers": 25, "glue": 25, "soup": 40, "dense": 1, "mutate": 20, "flags": 20}
+SIZES = {"people": 25, "numbers": 25, "glue": 25, "soup": 40, "dense": 1, "mutate": 20, "flags": 20,
+         "morph": 25, "edits": 30, "files": 12, "broken": 25}
 # Чого рушій не має робити на жодному вході
-NEVER = ("exception", "recursion", "timeout", "nondet")
+NEVER = ("exception", "recursion", "timeout", "nondet", "crash", "traceback")
 
 
 def _run(name, n, seed, out):
     if name in soup.GENERATORS:
         return soup.run(name, n, seed, out=out)
-    return {"people": people, "numbers": numbers, "glue": glue, "flags": flags}[name].run(n, seed, out=out)
+    modules = {"people": people, "numbers": numbers, "glue": glue, "flags": flags,
+               "morph": morph, "edits": edits, "files": files, "broken": broken}
+    return modules[name].run(n, seed, out=out)
 
 
 class TestFuzzersRun:
@@ -54,6 +57,17 @@ class TestFuzzersRun:
         flags.run(10, 3, out=lambda _line: None)
         assert {name: getattr(constants, name) for name in flags.FLAGS} == before
 
+    def test_files_leave_the_process_as_it_was(self, monkeypatch):
+        # Командні рядки міняють перемикачі й каталог; після фуззера — як до нього
+        import os
+        from datamasking.masking import constants
+        monkeypatch.setenv("DATA_MASKING_PASSWORD", "kept")
+        before = {name: getattr(constants, name) for name in dir(constants) if name.isupper()}
+        cwd = os.getcwd()
+        files.run(8, 2, out=lambda _line: None)
+        assert os.getcwd() == cwd and os.environ["DATA_MASKING_PASSWORD"] == "kept"
+        assert {name: getattr(constants, name) for name in dir(constants) if name.isupper()} == before
+
 
 class TestGenerators:
     @pytest.mark.parametrize("make", [
@@ -61,7 +75,8 @@ class TestGenerators:
         lambda rng: numbers.make_doc(rng)[0],
         lambda rng: glue.make_line(rng, [common.person(rng) for _ in range(3)])[0],
         soup.soup, soup.dense, soup.mutate,
-    ], ids=["people", "numbers", "glue", "soup", "dense", "mutate"])
+        morph.document, edits.make_doc, files.document, broken.document,
+    ], ids=["people", "numbers", "glue", "soup", "dense", "mutate", "morph", "edits", "files", "broken"])
     def test_same_seed_same_documents(self, make):
         first = [make(random.Random(11)) for _ in range(2)]
         assert first[0] == first[1]

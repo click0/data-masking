@@ -38,12 +38,23 @@ def is_apostrophe_name(word: str) -> bool:
     return _APOSTROPHE_NAME_RE.fullmatch(word) is not None
 
 
-def looks_like_name(word: str) -> bool:
+def is_short_known_name(word: str) -> bool:
+    """Відоме ім'я з двох літер з великої («Ян», «ЯН») — коротше за типову
+    найменшу довжину слова ПІБ (validation.min_name_length = 3)."""
+    return (len(word) == 2 and _cfg.NAME_MIN_LENGTH <= 3 and word.isalpha() and word[0].isupper()
+            and analyze_name(word).known)
+
+
+def looks_like_name(word: str, verbs: bool = True) -> bool:
+    """*verbs=False* — слово стоїть там, де дієслова не буває (одразу після
+    звання): схожість на інфінітив не перевіряється («сержанта Лопати»)."""
     if word.startswith("___") and word.endswith("___"): return False
     clean_word = strip_word(word)
     if not clean_word: return False
-    # validation.min_name_length / max_name_length (за замовчуванням 3 / без меж)
-    if len(clean_word) < _cfg.NAME_MIN_LENGTH: return False
+    # validation.min_name_length / max_name_length (за замовчуванням 3 / без меж).
+    # Відоме ім'я з двох літер («Ян») — ім'я: до 3.2.2 у «Орел Ян Артемович»
+    # ім'я та по батькові лишались відкритими
+    if len(clean_word) < _cfg.NAME_MIN_LENGTH and not is_short_known_name(clean_word): return False
     if _cfg.NAME_MAX_LENGTH and len(clean_word) > _cfg.NAME_MAX_LENGTH: return False
     if '.' in clean_word: return False
     # Лише літери, апостроф, дефіс (і невидимі символи всередині слова): до
@@ -51,12 +62,20 @@ def looks_like_name(word: str) -> bool:
     if not clean_word.isalpha() and not _NAME_CHARS_RE.fullmatch(clean_word): return False
     # Дієслова 1-2 особи множини (Повідомляємо, Просимо, Надаєте) —
     # ніколи не імена/прізвища
-    if clean_word.lower().endswith(('ємо', 'имо', 'емо', 'єте', 'ите', 'ете')):
+    # … крім відомих імен у кличному («Серафимо», «Іполите»): до 3.2.2
+    # «Шановна Серафимо Григорівно!» лишалось відкритим
+    if (clean_word.lower().endswith(('ємо', 'имо', 'емо', 'єте', 'ите', 'ете'))
+            and not analyze_name(clean_word).known):
         return False
     # Інфінітиви на початку пункту наказу (Видати, Надати, Зарахувати,
     # Виключити) — теж: до 3.1.21 «Видати Петренку Івану» без по батькові
     # розбиралось як «прізвище Видати, ім'я Петренку, по батькові Івану»
-    if len(clean_word) >= 5 and clean_word.lower().endswith(('ати', 'яти', 'ити', 'іти', 'їти', 'ути', 'тися', 'тись')):
+    # Відоме ім'я в родовому («Маргарити», «Микити», «Ренати», «Злати») — не
+    # інфінітив: до 3.2.2 воно не вважалось словом ПІБ, і «Рапорт Петренко
+    # Маргарити Іванівни» лишався відкритим цілком
+    if (verbs and len(clean_word) >= 5
+            and clean_word.lower().endswith(('ати', 'яти', 'ити', 'іти', 'їти', 'ути', 'тися', 'тись'))
+            and not analyze_name(clean_word).known):
         return False
     # Віддієслівні та абстрактні іменники (-ння/-ття/-ість: Відділення,
     # Призначення, Відповідальність) — ні імена, ні прізвища (v3.1.17)

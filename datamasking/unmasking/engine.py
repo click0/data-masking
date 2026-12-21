@@ -272,6 +272,20 @@ def _restore_quoted_date(matched: str, masked_key: str, original_key: str) -> st
     return out
 
 
+def _counts_any_case(masking_map: Dict) -> bool:
+    """Номери входжень маски в цьому mapping рахуються без урахування її
+    регістру: позначка «instance_case» (з 3.2.0). Прохід ланцюга --re-mask,
+    записаний версіями 3.2.0–3.2.1, позначки не має (вона губилась при
+    збиранні ланцюга), хоча рахувався так само, — його видає версія проходу."""
+    marker = masking_map.get("instance_case")
+    if marker is not None:
+        return bool(marker == "insensitive")
+    if "pass" not in masking_map:
+        return False
+    version = re.match(r"v?(\d+)\.(\d+)", str(masking_map.get("version", "")))
+    return version is not None and (int(version.group(1)), int(version.group(2))) >= (3, 2)
+
+
 def unmask_other_data(masked_text: str, masking_map: Dict) -> Tuple[str, Dict]:
     """
     Відновлення інших типів даних (окрім звань).
@@ -304,7 +318,7 @@ def unmask_other_data(masked_text: str, masking_map: Dict) -> Tuple[str, Dict]:
     # instance_case у mapping): тоді номери в межах «маски в будь-якому
     # регістрі» унікальні, і рахувати треба так само. Старіші mapping —
     # за точним регістром, як і раніше
-    case_insensitive = masking_map.get("instance_case") == "insensitive"
+    case_insensitive = _counts_any_case(masking_map)
 
     def _lookup(matched: str, key: str):
         group = by_lower.get(key)

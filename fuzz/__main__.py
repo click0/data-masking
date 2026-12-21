@@ -8,26 +8,40 @@ from collections import Counter
 from typing import Dict, List, Optional
 
 # Fuzzer -> documents in `all` (about a minute each)
-DEFAULT_SIZES = {"people": 600, "numbers": 600, "glue": 600, "soup": 1200, "dense": 20, "mutate": 600, "flags": 500}
+DEFAULT_SIZES = {"people": 600, "numbers": 600, "glue": 600, "soup": 1200, "dense": 20, "mutate": 600, "flags": 500,
+                 "morph": 800, "edits": 800, "files": 500, "broken": 600}
 
 
 def _run(name: str, n: int, seed: int, cap: Optional[int]) -> Counter:
-    from . import flags, glue, numbers, people, soup
+    from . import broken, edits, files, flags, glue, morph, numbers, people, soup
     extra = {} if cap is None else {"cap": cap}
     if name in soup.GENERATORS:
         return soup.run(name, n, seed, **extra)
-    return {"people": people, "numbers": numbers, "glue": glue, "flags": flags}[name].run(n, seed, **extra)
+    modules = {"people": people, "numbers": numbers, "glue": glue, "flags": flags,
+               "morph": morph, "edits": edits, "files": files, "broken": broken}
+    return modules[name].run(n, seed, **extra)
 
 
 def _document(name: str, number: int, seed: int) -> str:
     """Document *number* (as in «[leak doc17]») of a fuzzer run with *seed*."""
     import random
-    from . import common, flags, glue, numbers, soup
+    from . import broken, common, edits, files, flags, glue, morph, numbers, soup
+
+    def edited(rng) -> str:
+        # edits.run draws the edit right after the document: keep the generator in step
+        text = edits.make_doc(rng)
+        edits.edit(rng, len(text.split("\n")))
+        return text
+
     make = {
         "people": lambda rng: common.make_doc(rng)[0],
         "numbers": lambda rng: numbers.make_doc(rng)[0],
         "glue": lambda rng: glue.make_doc(rng)[0],
         "flags": flags.document,
+        "morph": morph.document,
+        "edits": edited,
+        "files": files.document,
+        "broken": broken.document,
         **soup.GENERATORS,
     }[name]
     rng = random.Random(seed)
@@ -59,6 +73,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         "dense": "many small numbers and people in one document: collisions of masks",
         "mutate": "the example documents with random edits: crash, hang, round trip",
         "flags": "random combinations of the masking switches: crash, round trip",
+        "morph": "every kind of surname, name and patronymic in every case: leaks, roles, one mask per person",
+        "edits": "masked text with lines deleted, moved, repeated, marked up: every mask still restored",
+        "files": "data-mask and data-unmask on files: line ends, encodings, JSON, --encrypt, --re-mask, --only",
+        "broken": "damaged mappings, files that are not text, nonsense arguments: an exit code, never a traceback",
     }
     for name, text in helps.items():
         p = sub.add_parser(name, help=text)
