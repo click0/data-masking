@@ -60,7 +60,7 @@ except ImportError:
 # МЕТАДАНІ
 # ============================================================================
 from datamasking._version import __version__  # єдине джерело версії
-from datamasking._textio import read_text, check_encoding_settings
+from datamasking._textio import read_text, check_encoding_settings, utf8_console
 from datamasking._fsutil import atomic_write_private, same_file
 import random
 
@@ -136,10 +136,7 @@ def main(argv=None) -> int:
 
 def _main(argv=None) -> int:
     # Fix Unicode output on Windows (PyInstaller cp1252 issue)
-    if sys.platform == 'win32' and getattr(sys.stdout, 'encoding', 'utf-8').lower().replace('-', '') != 'utf8':
-        import io
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+    utf8_console()
 
     # ========================================================================
     # ПАРСИНГ АРГУМЕНТІВ

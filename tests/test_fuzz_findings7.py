@@ -556,3 +556,47 @@ class TestRepositoryDocuments:
         if restored != text:
             pairs = [(a, b) for a, b in zip(text.split("\n"), restored.split("\n")) if a != b]
             pytest.fail(f"{name}: {len(pairs)} line(s) are not restored, first: {pairs[0]!r}")
+
+
+class TestWindowsConsoleSetup:
+    """На Windows команди перевідкривають консоль у UTF-8. Потік, який
+    підставила програма-господар (StringIO без кодування й буфера), лишається
+    як є: до 3.2.2 команда на ньому падала ще до розбору аргументів."""
+
+    def test_replaced_streams_are_left_alone(self, monkeypatch):
+        import io
+        from datamasking import _textio
+        out, err = io.StringIO(), io.StringIO()
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "stdout", out)
+        monkeypatch.setattr(sys, "stderr", err)
+        _textio.utf8_console()
+        assert sys.stdout is out and sys.stderr is err
+        monkeypatch.setattr(sys, "stdout", None)        # pythonw: потоків немає зовсім
+        _textio.utf8_console()
+        assert sys.stdout is None
+
+    def test_console_in_another_encoding_is_reopened(self, monkeypatch):
+        import io
+        from datamasking import _textio
+        raw = io.BytesIO()
+        console = io.TextIOWrapper(raw, encoding="cp1251")
+        utf8 = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(sys, "stdout", console)
+        monkeypatch.setattr(sys, "stderr", utf8)
+        _textio.utf8_console()
+        assert sys.stdout is not console and sys.stdout.encoding.lower().replace("-", "") == "utf8"
+        assert sys.stderr is utf8
+        print("✅ Петренко", file=sys.stdout)
+        sys.stdout.flush()
+        assert raw.getvalue().decode("utf-8").startswith("✅ Петренко")
+
+    def test_other_systems_are_not_touched(self, monkeypatch):
+        import io
+        from datamasking import _textio
+        console = io.TextIOWrapper(io.BytesIO(), encoding="cp1251")
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(sys, "stdout", console)
+        _textio.utf8_console()
+        assert sys.stdout is console

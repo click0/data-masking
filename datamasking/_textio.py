@@ -11,6 +11,8 @@ system.encoding: "utf-8" (як було завжди), будь-яке інше 
 Лише stdlib — модуль імпортують і mask, і unmask.
 """
 import codecs
+import io
+import sys
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
@@ -92,3 +94,21 @@ def read_text(path: Path, encoding: str = DEFAULT_ENCODING,
             f"none of the allowed encodings ({', '.join(candidates)}) could decode the file "
             f"({getattr(last_error, 'reason', last_error)})")
     raise last_error
+
+
+def utf8_console() -> None:
+    """Windows: консоль у cp1251 / cp866 / cp1252 не друкує кирилицю й «✅» —
+    stdout і stderr перевідкриваються в UTF-8. Потік без кодування чи без
+    байтового буфера (програма-господар підставила свій: StringIO, віджет,
+    перехоплення тестів) лишається як є — до 3.2.2 на такому потоці команди
+    падали з AttributeError ще до розбору аргументів."""
+    if sys.platform != "win32":
+        return
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        encoding = getattr(stream, "encoding", None)
+        buffer = getattr(stream, "buffer", None)
+        if stream is None or buffer is None or not isinstance(encoding, str):
+            continue
+        if encoding.lower().replace("-", "") != "utf8":
+            setattr(sys, name, io.TextIOWrapper(buffer, encoding="utf-8", errors="replace"))

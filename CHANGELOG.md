@@ -151,6 +151,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   person's name. On the masking side, `Ю.Мар'яниВасильович` (words glued
   together) no longer has `Мар` masked as a surname.
 
+### Fixed — command line
+- Windows: `data-mask`, `data-unmask` and `data-masking-diagnose` crashed
+  with `AttributeError` before reading their arguments when standard output
+  was replaced by the calling program (a text buffer without an encoding, as
+  Python's `redirect_stdout` gives). Such a stream is now left as it is; a
+  console in another code page is still reopened in UTF-8.
+
 ### Fixed — installation hints
 - The error shown when `--encrypt` is used without the `cryptography`
   package, and `docs/config-examples/README.md`, advised
