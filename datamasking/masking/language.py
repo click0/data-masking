@@ -45,6 +45,10 @@ def is_short_known_name(word: str) -> bool:
             and analyze_name(word).known)
 
 
+_CYRILLIC_ONLY_RE = re.compile(r"[А-Яа-яІіЇїЄєҐґЁё]+")
+_CYRILLIC_VOWEL_RE = re.compile(r"[аеєиіїоуюяыэё]", re.IGNORECASE)
+
+
 def looks_like_name(word: str, verbs: bool = True) -> bool:
     """*verbs=False* — слово стоїть там, де дієслова не буває (одразу після
     звання): схожість на інфінітив не перевіряється («сержанта Лопати»)."""
@@ -60,6 +64,9 @@ def looks_like_name(word: str, verbs: bool = True) -> bool:
     # Лише літери, апостроф, дефіс (і невидимі символи всередині слова): до
     # 3.2.1 «Василівні№» проходило як слово ПІБ і маскувалось разом зі знаком
     if not clean_word.isalpha() and not _NAME_CHARS_RE.fullmatch(clean_word): return False
+    # Слово кирилицею без жодної голосної («ДСК», «МВС») — абревіатура: до
+    # 3.2.3 «ДСК Міністерства оборони» маскувалось як прізвище з іменем
+    if _CYRILLIC_ONLY_RE.fullmatch(clean_word) and not _CYRILLIC_VOWEL_RE.search(clean_word): return False
     # Дієслова 1-2 особи множини (Повідомляємо, Просимо, Надаєте) —
     # ніколи не імена/прізвища
     # … крім відомих імен у кличному («Серафимо», «Іполите»): до 3.2.2

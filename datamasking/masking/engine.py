@@ -21,10 +21,10 @@ from datamasking.masking import surname as _surname
 from datamasking.masking import custom as _custom
 from datamasking.masking.context import (
     analyze_number_sign_context, analyze_br_keyword, assign_pib_roles,
-    is_name_patronymic_pair, looks_like_pib_line, parse_hybrid_line, WORD_SEPARATOR_RE,
+    is_name_patronymic_pair, is_patronymic_word, looks_like_pib_line, parse_hybrid_line, WORD_SEPARATOR_RE,
 )
-from datamasking.masking.declension import analyze_patronymic
-from datamasking.masking.helpers import get_deterministic_seed, add_to_mapping, clean_word
+from datamasking.masking.declension import analyze_name, analyze_patronymic
+from datamasking.masking.helpers import get_deterministic_seed, add_to_mapping, clean_word, strip_word
 from datamasking.masking.language import (
     is_apostrophe_name, is_likely_surname_by_case, detect_gender_by_patronymic, looks_like_name,
 )
@@ -571,6 +571,86 @@ def _rank_tail_words() -> frozenset:
     return _RANK_TAIL_WORDS
 
 
+# Початок рядка: два слова, за ними, можливо, третє — з тим, що між ними
+_LINE_START_RE = re.compile(r"\s*([^\s|]+)([\s|]+)([^\s|]+)(?:([\s|]+)([^\s|:]+)(:?))?")
+_SAME_FORM_CASES = {"accusative": "genitive", "dative_ovi": "dative"}
+_INSTRUMENTAL_SURNAME_ENDINGS = ("ом", "ем", "єм", "им", "їм", "ою", "ею", "єю")
+_INDECLINABLE_SURNAME_ENDINGS = ("их", "іх", "ых", "ово", "аго")
+_CONSONANTS = "бвгґджзйклмнпрстфхцчшщь"
+
+
+def _rank_case_before_last_word(words: List[str]) -> Optional[str]:
+    """Відмінок звання, що стоїть упритул перед останнім словом рядка
+    («1234567890молодшим сержантом Савчук» → орудний)."""
+    for size in range(min(4, len(words) - 1), 0, -1):
+        candidate = words[-1 - size:-1]
+        candidate[0] = re.sub(r"^[\W\d_]+", "", candidate[0])
+        case = get_rank_info(" ".join(candidate))[1]
+        if case:
+            return str(case)
+    return None
+
+
+def _next_line_has_its_own_name(prev: str, nxt: str) -> bool:
+    """Наступний рядок починається іменем із по батькові, які не належать
+    останньому слову попереднього рядка, хоч воно й схоже на прізвище. До
+    3.2.3 такі рядки склеювались, і прізвище одного з них лишалось відкритим.
+
+    Ознаки (досить однієї):
+    - попередній рядок закінчується «Прізвище Ім'я» («Литвин Віталій», далі
+      «Віталія Сергійовича Литвина»);
+    - звання перед останнім словом стоїть в іншому відмінку, ніж по батькові
+      («молодшим сержантом Савчук», далі «Ярославу Дмитровичу Поліщуку»);
+    - саме слово стоїть не в тому відмінку («Савчук», далі «Ярославу
+      Дмитровичу»: давальний був би «Савчуку»);
+    - третє слово наступного рядка — його прізвище з вигляду: капсом після
+      імені не капсом («Ірині Петрівні ЛИТВИН») або в окремій клітинці
+      таблиці («Ірині|Петрівні|Литвин»).
+    Без ознак («Ковальської», далі «Світлани Андріївни Дата народження»)
+    рядки склеюються, як і раніше."""
+    match = _LINE_START_RE.match(nxt)
+    if match is None:
+        return False
+    name, gap1, patronymic, gap2, third, colon = match.groups()
+    if not is_name_patronymic_pair(name, patronymic):
+        return False
+    words = WORD_SEPARATOR_RE.sub(" ", prev).split()
+    if not words:
+        return False
+    last = strip_word(words[-1], leading_punct=True)
+    # Слово перед останнім — без того, до чого воно приклеєне («п.3ХМАРА»)
+    before = re.sub(r"^.*[\d.)№]", "", words[-2]) if len(words) > 1 else ""
+    if (len(last) > 2 and analyze_name(last).known and before[:1].isupper() and looks_like_name(before)
+            and before[-1:].isalpha()):
+        return True
+    form = analyze_patronymic(strip_word(patronymic, leading_punct=True))
+    case = _SAME_FORM_CASES.get(form.case, form.case)
+    if case != "vocative":
+        rank_case = _rank_case_before_last_word(words)
+        if rank_case and rank_case != "vocative" and _SAME_FORM_CASES.get(rank_case, rank_case) != case:
+            return True
+        low = last.lower()
+        # Капсом прізвище часто пишуть у називному за будь-якого відмінка
+        # імені; «Черних», «Дурново» не відмінюються
+        if not last.isupper() and case != "nominative" and not low.endswith(_INDECLINABLE_SURNAME_ENDINGS):
+            if form.gender == "male":
+                if case == "instrumental":
+                    if not low.endswith(_INSTRUMENTAL_SURNAME_ENDINGS):
+                        return True
+                elif low[-1:] in _CONSONANTS or low.endswith("ко"):
+                    return True
+            elif form.gender == "female" and low[-1:] in "ая":
+                return True
+    if third is None or colon:
+        return False
+    third = strip_word(third, leading_punct=True)
+    if not looks_like_name(third) or is_patronymic_word(third, patronymic):
+        return False
+    cells = any(c in gap1 + gap2 for c in "\t|")
+    capitals = len(third) > 1 and third.isupper() and not name.isupper()
+    return cells or capitals
+
+
 def _pib_crosses_break(prev: str, nxt: str) -> bool:
     """Чи розриває перенос між *prev* і *nxt* ПІБ із по батькові («Петренка
     Івана\\nІвановича», «Шановний Олегу\\nПетровичу!») або відділяє звання
@@ -585,6 +665,8 @@ def _pib_crosses_break(prev: str, nxt: str) -> bool:
     last = tail[0].strip(".,;:!?»\"'()").lower()
     if not (tail[0][:1].isupper() or last in _rank_tail_words()):
         return False
+    if last not in _rank_tail_words() and _next_line_has_its_own_name(prev, nxt):
+        return False
     fragment = prev + " " + nxt
     boundary = len(prev)
     if not looks_like_pib_line(fragment):
@@ -597,7 +679,12 @@ def _pib_crosses_break(prev: str, nxt: str) -> bool:
         if span is None:
             return False
         if span[0] < boundary < span[1]:
-            return bool(assign_pib_roles(pib.split())[2])
+            # Через межу рядків іде ПІБ зі справжнім по батькові. Третє слово,
+            # що ним не є («Мельнику Юрію<новий рядок>Мельнику Юрію»), — це
+            # наступна особа: до 3.2.3 рядки склеювались, друге прізвище
+            # маскувалось як по батькові, а ім'я за ним лишалось відкритим
+            _surname_part, name_part, patronymic_part, _order = assign_pib_roles(pib.split())
+            return bool(patronymic_part) and is_patronymic_word(patronymic_part, name_part)
         if rank_span is not None and rank_span[1] <= boundary < span[0]:
             return True
         start = rank_span[0] if rank_span is not None else span[0]
@@ -841,12 +928,20 @@ def locate_words_before(line: str, phrase: str, before: int) -> Optional[Tuple[i
     return best.start(), best.end(), list(best.groups())
 
 
+# Початок фрази в рядку — як його бачить розбір (context.separate_glued):
+# слово одразу після цифри — окреме слово. З WORD_BEFORE «Петру» у
+# «№430Петру  Сергійовичу» не знаходилось; фраза з одним пробілом шукалась
+# дослівно, а з табом, подвійним пробілом, «|» чи через кінець рядка — ні, і
+# перше слово ПІБ (або все ПІБ) лишалось відкритим (до 3.2.3)
+_PHRASE_BEFORE = r"(?<![^\W\d])(?<![^\W\d]['’ʼ-])(?<![\w'’ʼ-][" + _JOIN + r"])"
+
+
 @functools.lru_cache(maxsize=4096)
 def _phrase_re(phrase: str) -> Pattern[str]:
     """Скомпільований шаблон слів *phrase* з будь-якими роздільниками між
     ними. Кеш: той самий ПІБ шукається в документі багато разів, а
     вбудований кеш re (512 шаблонів) на великих документах витісняється."""
-    return re.compile(WORD_BEFORE + _SEPARATOR.join(re.escape(w) for w in phrase.split()) + WORD_AFTER)
+    return re.compile(_PHRASE_BEFORE + _SEPARATOR.join(re.escape(w) for w in phrase.split()) + WORD_AFTER)
 
 
 _RANK_PIB_GAP_RE = re.compile(r"[\s|;«»\"„“”']*")
@@ -897,6 +992,10 @@ def _mask_pib_in_line(parts: List[str], rank: Optional[str], separators: List[st
     rank_case, rank_gender = _rank_hints(rank)
     pat_gender = analyze_patronymic(patronymic).gender if patronymic else 'unknown'
     gender_hint = pat_gender if pat_gender != 'unknown' else rank_gender
+    if gender_hint is None and surname and strip_word(surname).lower().endswith(('ого', 'ому')):
+        # «Білого Олександра»: прізвище-прикметник чоловічого роду — ім'я теж
+        # чоловіче в родовому, а не жіноче «Олександра» в називному
+        gender_hint = 'male'
     masked_roles: Dict[str, str] = {}
     if surname:
         masked_roles['surname'] = mask_surname(surname, masking_dict, instance_counters) if _cfg.MASK_SURNAMES else surname

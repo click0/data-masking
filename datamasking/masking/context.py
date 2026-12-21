@@ -144,6 +144,36 @@ _INDEX = (r"(?-i:[А-ЯІЇЄҐA-Z]{1,5}|[а-яіїєґa-z]{1,5})(?![А-Яа-я�
           r"(?!(?<=/[А-ЯІЇЄҐ])\.\s?(?-i:[А-ЯІЇЄҐ]))")
 
 
+def glued_capitals_start_a_name(letters: str, after: str) -> bool:
+    """Літери капсом упритул після числа «№…» — початок ПІБ, а не індекс
+    номера: слово від чотирьох літер з голосною, за яким стоїть ім'я чи по
+    батькові («№5ХМАРИ ВІТАЛІЯ БОГДАНОВИЧА», «№430МОРОЗ | Ользі»). «№45ОС
+    від …», «№123ДСК Міністерства», «№12ВИХ Начальнику штабу» — індекс.
+    Одне правило для номера й для розбору ПІБ: до 3.2.3 прізвище капсом
+    входило в номер, а індекс перед словом з великої літери маскувався ще й
+    як прізвище — і unmask не повертав ні того, ні того."""
+    if len(letters) < 4 or not re.search('[АЕЄИІЇОУЮЯ]', letters):
+        return False
+    following = re.match(r'[\s|]+([^\s|]+)', after)
+    if following is None:
+        return False
+    return _known_given_name(following.group(1)) or is_patronymic_word(following.group(1))
+
+
+# Число після «№», до якого впритул стоять літери
+_NUMBER_SIGN_BEFORE_RE = re.compile(r'№\s*\d+(?:[/-]\d+)*$')
+_CAPITAL_INDEX_RE = re.compile(r"[А-ЯІЇЄҐ]{1,5}(?![А-Яа-яІіЇїЄєҐґA-Za-z'’ʼ])")
+_RANK_WORDS: Dict[int, frozenset] = {}
+
+
+def _rank_words() -> frozenset:
+    """Усі слова, з яких складаються звання (нижній регістр)."""
+    key = id(_cfg.ALL_RANK_FORMS)
+    if key not in _RANK_WORDS:
+        _RANK_WORDS[key] = frozenset(w for form in _cfg.ALL_RANK_FORMS for w in form.lower().split())
+    return _RANK_WORDS[key]
+
+
 def analyze_number_sign_context(text: str, match: re.Match) -> Optional[Dict]:
     """Аналізує контекст після символу №"""
     pos = match.end()
@@ -166,8 +196,14 @@ def analyze_number_sign_context(text: str, match: re.Match) -> Optional[Dict]:
     number_match = re.match(r'\s*(\d+(?:[/-]\d+)*(?:[/-]?' + _INDEX + r')?)', after_text)
     if not number_match:
         return None
+    glued = re.match(r'(\s*(\d+(?:[/-]\d+)*))([А-ЯІЇЄҐ]+)$', number_match.group(0))
+    if glued and glued_capitals_start_a_name(glued.group(3), after_text[number_match.end():]):
+        # Літери — початок ПІБ: номер без них
+        number_match = re.match(re.escape(glued.group(1)), after_text) or number_match
+        number_text = glued.group(2)
+    else:
+        number_text = number_match.group(1)
 
-    number_text = number_match.group(1)
     # «№ 15.01.2025» — це дата (її маскує фаза дат); до 3.2.0 «15» бралось як
     # номер, і маска «№ 98.01.2025» лишала місяць і рік відкритими
     if re.match(r'\.\d{1,2}\.\d{2,4}(?!\d)', after_text[number_match.end():]):
@@ -254,6 +290,17 @@ def _glue_space(m: "re.Match[str]") -> str:
             following = m.string[m.end():m.end() + 2]
             if not (len(following) == 2 and following[0].isupper() and (following[1].islower() or following[1] == '.')):
                 return '/'
+    if m.group(0) == '':
+        # Літери впритул після числа «№…» — його індекс («№123ДСК
+        # Міністерства»), а не нове слово: до 3.2.3 «ДСК Міністерства» було
+        # ще й ПІБ, і unmask не повертав оригінал. Винятки — початок ПІБ
+        # капсом («№430МОРОЗ | Ользі») і звання («№5МАЙОР КОВАЛЬ»). Малі
+        # літери слів ПІБ не починають
+        index = _CAPITAL_INDEX_RE.match(m.string, m.end())
+        if (index and index.group(0).lower() not in _rank_words()
+                and _NUMBER_SIGN_BEFORE_RE.search(m.string, max(0, m.start() - 40), m.start())
+                and not glued_capitals_start_a_name(index.group(0), m.string[index.end():])):
+            return ''
     return m.group(0) + ' '
 
 
@@ -761,7 +808,15 @@ def roles_plausible(pib_words: List[str], after_rank: bool = False) -> bool:
             # Миколайовича» — родовий від Ярослав, а не жіноче «Ярослава» в
             # називному (до 3.1.20 включно прізвище лишалось відкритим)
             pat_case = analyze_patronymic(patronymic).case if patronymic else None
-            if (pat_case or analyze_name(name_low).case) == 'nominative':
+            if pat_case:
+                name_cases = {pat_case}
+            else:
+                # «Білого Олександра» — родовий від Олександр, хоч «Олександра»
+                # є й називним жіночого імені: форма годиться, якщо вона
+                # непряма хоч для одного роду (до 3.2.3 ім'я лишалось відкритим)
+                readings = [analyze_name(name_low, gender) for gender in ('male', 'female')]
+                name_cases = {r.case for r in readings if r.known} or {analyze_name(name_low).case}
+            if name_cases == {'nominative'}:
                 return False
     return True
 

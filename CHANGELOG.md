@@ -4,6 +4,86 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Found while checking the 3.2.2 release files, and with a new fuzzer written
+for it: names in text copied from tables and forms. All of it is present in
+3.2.2 and earlier versions.
+
+### Compatibility
+- Mappings made by earlier versions are unmasked as before.
+- Masks are the same as in 3.2.2 except in the cases below: 3 of the 617
+  documents of the test corpus are masked differently, and all 617 are
+  restored exactly.
+
+### Fixed — data left unmasked
+- A name typed right after a number (`№430Петру  Сергійовичу`,
+  `12Петренко<Tab>Іван<Tab>Петрович`, `№5Петренко | Іван | Петрович`,
+  `22.10.2004Іванов Петро` with `Іванович` on the next line) stayed open —
+  its first word or the whole name — when the words were separated by
+  anything but a single space: several spaces, a tab, a no-break space, a
+  table bar or a line break.
+- A line that starts with its own first name and patronymic was joined to
+  the last word of the line above, as if that word were its surname
+  (`капітаном Поліщук` / `Ірині Петрівні ЛИТВИН`, `Литвин Віталій` /
+  `Віталія Сергійовича Литвина`): the surname of one of the two lines stayed
+  open. The lines are kept apart when the line above ends with a surname and
+  a first name, when the rank or the surname above stands in another case
+  than the patronymic below, or when the surname of the line below shows in
+  the way it is written (capitals after a regular-case name, table cells).
+  A name wrapped to the next line (`капітана Петренка` / `Івана Івановича`)
+  is joined as before.
+- `Мельнику Юрію` on two lines one after another: the surname of the second
+  line was masked as the patronymic of the first, and the first name after
+  it stayed open. Two lines are joined over a patronymic only when the word
+  is one.
+- `Білого Олександра`, `Білого Валерія`: a first name whose form is also the
+  nominative of another name (`Олександра`, `Валерія`) made the engine drop
+  the whole name after a surname such as `Білого`. The mask is a man's name
+  in the same case.
+
+### Fixed — unmasking did not restore the original
+- `наказ №123ДСК Міністерства оборони`, `№12ВИХ Начальнику штабу`: the
+  letter index of a number, typed before a capitalised word, was masked
+  twice — as a part of the number and as a surname — and unmasking gave
+  back neither.
+- `№5ХМАРИ ВІТАЛІЯ БОГДАНОВИЧА`, `№430МОРОЗ | Ользі`: a surname in capitals
+  typed right after a number was taken for the letter index of the number
+  and not restored. One rule now decides for the number and for the name:
+  capitals after `№…` are the start of a name when they are a word of four
+  or more letters with a vowel and a first name or a patronymic follows;
+  otherwise they are the index. A rank there (`№5майор Коваль`) is masked as
+  before.
+
+### Fixed — one value, one mask
+- Two dates of a document could get the same mask: a date is shifted by up
+  to 30 days, so two dates of one month met often (in a third of the test
+  documents with eight dates of one month). The same for two brigades
+  (`40 окремої механізованої бригади` and `66 окремої механізованої
+  бригади`) and for two dates written with the name of the month. Unmasking
+  told them apart only by the order of occurrences, so after the lines of
+  the masked text were moved it swapped them. A mask already given to
+  another date or brigade of the document is not used again.
+
+### Fixed — text changed where there is no personal data
+- A Cyrillic word without a vowel (`ДСК`, `ДШВ`, `МВС`) is an abbreviation
+  and never a surname: `наказ ДСК Міністерства оборони` was masked as a
+  surname with a first name. Such an abbreviation no longer needs a line in
+  `exclusions.abbreviations`.
+- The first word of a line (`Each occurrence…` under `### Instance
+  Tracking`) was masked as the patronymic of two capitalised words on the
+  line above.
+
+### Added — development tools
+- `python -m fuzz layout`: names right after a number and with tabs, wide
+  spaces, no-break spaces or table bars between the words, next to numbers
+  with a letter index before official text. On 1500 documents (seed 1)
+  version 3.2.2 leaves 2233 words open, does not restore 70 documents and
+  changes 70 lines without personal data; this version — none.
+- `python -m fuzz edits` also makes documents with many dates close to each
+  other: 20 masks shared by two dates on 1500 documents (seed 1) in 3.2.2,
+  none now.
+
 ## [3.2.2] - 2026-12
 
 Patch release with the results of the sixth and seventh bug hunts after
