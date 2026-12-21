@@ -10,7 +10,7 @@ Extracted from data_masking.py during the package refactoring (v2.5.0).
 import random
 import re
 from datetime import datetime, timedelta
-from typing import Dict, Optional, Tuple, Callable
+from typing import Dict, Optional, Set, Tuple, Callable
 
 from datamasking.masking import constants as _cfg
 from datamasking.masking import surname as _surname
@@ -35,7 +35,8 @@ def mask_military_unit(original: str, masking_dict: Dict, instance_counters: Dic
         def _gen(attempt: int) -> str:
             _reseed(original, attempt)
             return letter + sep + ''.join(str(random.randint(0, 9)) for _ in range(4))
-        masked = _distinct_mask(original, _gen)
+        masked = _distinct_mask(original, _gen,
+                                taken=_masks_in_use(masking_dict, "military_unit"))
     return add_to_mapping(masking_dict, instance_counters, "military_unit", original, masked)
 
 
@@ -52,7 +53,8 @@ def _redigit(original: str, attempt: int = 0) -> str:
 
 
 def _distinct_mask(original: str, generate: "Callable[[int], str]", attempts: int = 10,
-                   widen: "Optional[Callable[[int], str]]" = None) -> str:
+                   widen: "Optional[Callable[[int], str]]" = None,
+                   taken: "Optional[Set[str]]" = None) -> str:
     """Маска, що не дорівнює оригіналу і не збігається з числом/словом
     документа (інакше unmask мінял би їх місцями, v3.1.9). *generate(attempt)*
     — детермінований генератор; *widen(attempt)* — запасний генератор
@@ -61,15 +63,29 @@ def _distinct_mask(original: str, generate: "Callable[[int], str]", attempts: in
     Потрібна кожному генератору, що міняє лише частину цифр: до 3.1.21
     військовий квиток (змінюються 2 цифри з 6) маскувався сам у себе в ~1 %
     випадків, «№5дск» — у кожному десятому, і номер лишався відкритим."""
+    # *taken* — маски інших значень цієї категорії (з 3.2.2): два різні
+    # номери з однією маскою («№ 600» і «№ 822» → «650») розрізняв лише номер
+    # входження, і після перестановки рядків unmask міняв їх місцями. Якщо
+    # вільної маски немає — перша, що пройшла решту умов
     masked = original
+    fallback: Optional[str] = None
     for gen in (generate, widen):
         if gen is None:
             continue
         for attempt in range(attempts + 1):
             masked = gen(attempt)
             if masked != original and not _surname.document_contains(masked):
-                return masked
-    return masked
+                if not taken or masked not in taken:
+                    return masked
+                if fallback is None:
+                    fallback = masked
+    return fallback if fallback is not None else masked
+
+
+def _masks_in_use(masking_dict: Dict, category: str) -> Set[str]:
+    """Маски, які в цьому документі вже мають інші значення категорії."""
+    return {str(info.get("masked_as")) for info in masking_dict["mappings"].get(category, {}).values()
+            if isinstance(info, dict)}
 
 
 def _widened(original: str) -> "Callable[[int], str]":
@@ -91,14 +107,16 @@ def mask_order_number(original: str, masking_dict: Dict, instance_counters: Dict
     if original in masking_dict["mappings"]["order_number"]:
         masked = masking_dict["mappings"]["order_number"][original]["masked_as"]
     else:
-        masked = _distinct_mask(original, lambda a: _redigit(original, a), widen=_widened(original))
+        masked = _distinct_mask(original, lambda a: _redigit(original, a), widen=_widened(original),
+                                taken=_masks_in_use(masking_dict, "order_number"))
     return add_to_mapping(masking_dict, instance_counters, "order_number", original, masked)
 
 def mask_order_number_with_letters(original: str, masking_dict: Dict, instance_counters: Dict) -> str:
     if original in masking_dict["mappings"]["order_number_with_letters"]:
         masked = masking_dict["mappings"]["order_number_with_letters"][original]["masked_as"]
     else:
-        masked = _distinct_mask(original, lambda a: _redigit(original, a), widen=_widened(original))
+        masked = _distinct_mask(original, lambda a: _redigit(original, a), widen=_widened(original),
+                                taken=_masks_in_use(masking_dict, "order_number_with_letters"))
     return add_to_mapping(masking_dict, instance_counters, "order_number_with_letters", original, masked)
 
 def mask_br_number(original: str, masking_dict: Dict, instance_counters: Dict) -> str:
@@ -142,7 +160,8 @@ def mask_br_number(original: str, masking_dict: Dict, instance_counters: Dict) -
                     else: masked_parts.append(part)
                 else: masked_parts.append(part)
             return prefix + ''.join(masked_parts) + suffix
-        masked = _distinct_mask(original, _gen)
+        masked = _distinct_mask(original, _gen,
+                                taken=_masks_in_use(masking_dict, "br_number"))
     return add_to_mapping(masking_dict, instance_counters, "br_number", original, masked)
 
 def mask_br_number_slash(original: str, masking_dict: Dict, instance_counters: Dict) -> str:
@@ -171,14 +190,16 @@ def mask_br_number_slash(original: str, masking_dict: Dict, instance_counters: D
                 else:
                     masked_parts.append(part)
             return prefix + '/'.join(masked_parts) + suffix
-        masked = _distinct_mask(original, _gen)
+        masked = _distinct_mask(original, _gen,
+                                taken=_masks_in_use(masking_dict, "br_number_slash"))
     return add_to_mapping(masking_dict, instance_counters, "br_number_slash", original, masked)
 
 def mask_br_number_complex(original: str, masking_dict: Dict, instance_counters: Dict) -> str:
     if original in masking_dict["mappings"]["br_number_complex"]:
         masked = masking_dict["mappings"]["br_number_complex"][original]["masked_as"]
     else:
-        masked = _distinct_mask(original, lambda a: _redigit(original, a))
+        masked = _distinct_mask(original, lambda a: _redigit(original, a),
+                                taken=_masks_in_use(masking_dict, "br_number_complex"))
     return add_to_mapping(masking_dict, instance_counters, "br_number_complex", original, masked)
 
 def mask_brigade_number(original: str, masking_dict: Dict, instance_counters: Dict) -> str:
@@ -370,6 +391,22 @@ def get_rank_in_case(nominative_rank: str, target_case: str) -> str:
                 or _cfg.RANK_DECLENSIONS[nominative_rank]["dative"])
     return _cfg.RANK_DECLENSIONS[nominative_rank].get(target_case, nominative_rank)
 
+def _nearest_free_rank(hierarchy, idx: int, search_key: str, avoid) -> Optional[str]:
+    """Найближче до позиції *idx* звання ієрархії, якого немає в *avoid*:
+    спершу сусіди за дозволеними зсувами, далі — за відстанню."""
+    for alt_shift in sorted(_cfg.RANK_SHIFT_OPTIONS, key=abs):
+        alt = str(hierarchy[max(0, min(len(hierarchy) - 1, idx + alt_shift))])
+        if alt.lower() != search_key and alt.lower() not in avoid:
+            return alt
+    for distance in range(1, len(hierarchy)):
+        free = [str(hierarchy[i]) for i in (idx + distance, idx - distance)
+                if 0 <= i < len(hierarchy) and hierarchy[i].lower() != search_key
+                and hierarchy[i].lower() not in avoid]
+        if free:
+            return free[0]
+    return None
+
+
 def mask_rank(original: str, masking_dict: Dict, instance_counters: Dict) -> str:
     """
     Маскує звання (базова версія).
@@ -435,30 +472,27 @@ def mask_rank(original: str, masking_dict: Dict, instance_counters: Dict) -> str
     # Звання, яке в документі лишиться відкритим (без ПІБ), — не маска:
     # інакше unmask переплутає його з маскою. Беремо найближчого сусіда
     # за зсувом; якщо всі зайняті — лишається перший варіант (v3.1.9)
-    if masked.lower() in _cfg.AVOID_RANK_MASKS:
-        for alt_shift in sorted(_cfg.RANK_SHIFT_OPTIONS, key=abs):
-            alt = hierarchy[max(0, min(len(hierarchy) - 1, idx + alt_shift))]
-            if alt.lower() != search_key and alt.lower() not in _cfg.AVOID_RANK_MASKS:
-                masked = alt
-                break
-        else:
-            # Усі сусіди за зсувом відкрито стоять у документі (великий наказ,
-            # де згадано десятки звань) — найближче вільне звання ієрархії.
-            # До 3.2.0 лишався перший варіант, і unmask підміняв відкрите
-            # звання («доповіла капітану роти» → «майору»)
-            for distance in range(1, len(hierarchy)):
-                free = [hierarchy[i] for i in (idx + distance, idx - distance)
-                        if 0 <= i < len(hierarchy) and hierarchy[i].lower() != search_key
-                        and hierarchy[i].lower() not in _cfg.AVOID_RANK_MASKS]
-                if free:
-                    masked = free[0]
-                    break
-            else:
-                # Вільних звань немає зовсім (кожне звання ієрархії десь у
-                # документі стоїть відкрито): будь-яка маска збіглася б із
-                # відкритим текстом, і unmask мовчки ставив би чужі звання.
-                # Звання лишається як є — так воно відновлюється точно
-                masked = search_key
+    # Маска, яку в цьому документі вже має інше звання, — теж не маска, поки
+    # є вільні: до 3.2.2 «капітан-лейтенант» і «молодший лейтенант» могли
+    # обидва стати «лейтенантом», і розрізняв їх лише номер входження — після
+    # перестановки рядків замаскованого тексту вони мінялись місцями
+    taken = {str(info.get("masked_as", "")).lower()
+             for key, info in masking_dict["mappings"]["rank"].items()
+             if key != lookup_key and isinstance(info, dict)}
+    if masked.lower() in taken and masked.lower() not in _cfg.AVOID_RANK_MASKS:
+        masked = _nearest_free_rank(hierarchy, idx, search_key, _cfg.AVOID_RANK_MASKS | taken) or masked
+    elif masked.lower() in _cfg.AVOID_RANK_MASKS:
+        # Усі сусіди за зсувом відкрито стоять у документі (великий наказ,
+        # де згадано десятки звань) — найближче вільне звання ієрархії.
+        # До 3.2.0 лишався перший варіант, і unmask підміняв відкрите
+        # звання («доповіла капітану роти» → «майору»).
+        # Вільних звань немає зовсім (кожне звання ієрархії десь у
+        # документі стоїть відкрито): будь-яка маска збіглася б із
+        # відкритим текстом, і unmask мовчки ставив би чужі звання.
+        # Звання лишається як є — так воно відновлюється точно
+        masked = (_nearest_free_rank(hierarchy, idx, search_key, _cfg.AVOID_RANK_MASKS | taken)
+                  or _nearest_free_rank(hierarchy, idx, search_key, _cfg.AVOID_RANK_MASKS)
+                  or search_key)
 
     # Звання, що в документі стоїть і в жіночій формі («солдатки»), потребує
     # маски з жіночою формою: «рядовий» її не має, і «солдатки» ставало

@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from datamasking._fsutil import atomic_write_private, same_file
-from datamasking._textio import read_text, check_encoding_settings
+from datamasking._textio import read_text, check_encoding_settings, utf8_console
 from datamasking.masking import constants as _cfg
 from datamasking.masking.helpers import validate_file_size
 
@@ -1305,10 +1305,7 @@ def main(argv=None) -> int:
 def _main(argv=None) -> int:
     # Fix Unicode output on Windows (cp1252 console): інакше «✅» у підсумку
     # падав UnicodeEncodeError уже ПІСЛЯ запису файлів (unmask мав цей фікс, mask — ні)
-    if sys.platform == 'win32' and getattr(sys.stdout, 'encoding', 'utf-8').lower().replace('-', '') != 'utf8':
-        import io
-        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
-        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+    utf8_console()
 
     parser = _build_parser()
     args = parser.parse_args(argv)

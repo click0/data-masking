@@ -46,11 +46,26 @@ def test_unmasked_ranks_are_not_skips():
     assert stats["skipped_count"] == 0 and stats["restored_count"] > 0
 
 
-def test_extra_occurrences_of_a_mask_still_count():
+def test_extra_occurrence_of_a_mask_with_one_original_is_restored():
+    # Текст після маскування редагували: маску згадано ще раз. З 3.2.2 вона
+    # відновлюється (у маски один оригінал) і пропуском не рахується
     masked, mapping = mask(TEXT)
     rank_mask = masked.split()[0]
-    _, stats = _unmask(masked + rank_mask + "\n", mapping)
-    assert stats["skipped_count"] == 1
+    restored, stats = _unmask(masked + rank_mask + "\n", mapping)
+    assert restored == TEXT + "капітан\n"
+    assert stats["skipped_count"] == 0
+
+
+def test_extra_occurrence_of_a_shared_mask_still_counts():
+    # Маску ділять два різні оригінали: розрізняє їх лише номер входження,
+    # тож входження понад записані лишається маскою і рахується як пропуск
+    mapping = {"version": "3.2.2", "instance_case": "insensitive", "mappings": {"name": {
+        "Іван": {"masked_as": "Ігор", "instances": [1]},
+        "Олег": {"masked_as": "Ігор", "instances": [2]},
+    }}}
+    restored, stats = _unmask("Ігор, Ігор та Ігор", mapping)
+    assert restored == "Іван, Олег та Ігор"
+    assert stats["skipped_count"] == 1 and stats["restored_count"] == 2
 
 
 @pytest.mark.parametrize("extra", [["--exclude", "rank"], ["--only", "ipn"]])

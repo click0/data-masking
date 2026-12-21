@@ -14,7 +14,9 @@ from typing import Dict, List, Optional, Set, Tuple
 from datamasking.masking import constants as _cfg
 from datamasking.masking.declension import VOCATIVE, analyze_name, analyze_patronymic, fold_homoglyphs
 from datamasking.masking.helpers import normalize_string, normalize_identifier, is_pib_anchor, strip_word, ends_clause
-from datamasking.masking.language import looks_like_name, detect_gender_by_patronymic, is_likely_surname_by_case
+from datamasking.masking.language import (
+    looks_like_name, detect_gender_by_patronymic, is_likely_surname_by_case, is_short_known_name,
+)
 
 # Роздільники слів усередині рядка: будь-які пробільні символи (пробіл, таб,
 # NBSP) і «|» таблиць. До 3.1.7 ПІБ із табуляцією або подвійним пробілом
@@ -77,6 +79,11 @@ def has_name_patronymic_pair(words: List[str]) -> bool:
     return False
 
 
+def _known_given_name(word: str) -> bool:
+    clean = _strip_word(word)
+    return (len(clean) > 2 or is_short_known_name(clean)) and analyze_name(clean).known
+
+
 def assign_pib_roles(parts: List[str]) -> Tuple[Optional[str], str, str, List[str]]:
     """Ролі слів ПІБ із 2–3 слів: (прізвище або None, ім'я, по батькові або "",
     порядок ролей у тексті).
@@ -97,6 +104,11 @@ def assign_pib_roles(parts: List[str]) -> Tuple[Optional[str], str, str, List[st
     patronymic = parts[2] if len(parts) >= 3 else ""
     if is_likely_surname_by_case(parts[1]) and not is_likely_surname_by_case(parts[0]):
         return parts[1], parts[0], patronymic, ['name', 'surname', 'patronymic']
+    # «Іван Петренко», «Ренаті Коваль», «ЮХИМ ПЕТРЕНКО»: перше слово — відоме
+    # ім'я, друге — ні. До 3.2.2 ім'я діставало маску прізвища, а прізвище —
+    # маску імені (іншу, ніж там, де воно стоїть перед іменем)
+    if len(parts) == 2 and _known_given_name(parts[0]) and not _known_given_name(parts[1]):
+        return parts[1], parts[0], "", ['name', 'surname']
     return parts[0], parts[1], patronymic, ['surname', 'name', 'patronymic']
 
 
@@ -125,10 +137,11 @@ def has_full_pib(words: List[str]) -> bool:
 # Індекс — лише великими («ОС», «ОКП») або лише малими («дск», «п») літерами:
 # у «№430Петру Сергійовичу» «Петру» — ім'я. До 3.2.2 воно входило в номер,
 # далі маскувалось як ім'я, і unmask не знаходив маску номера
-# Одна велика літера після «/» з крапкою перед словом з великої
-# («№БР57-К/І.Литвина», «№БР908-К/Б. Василівну») — ініціал, а не індекс
+# Одна велика літера після «/» з крапкою перед великою літерою
+# («№БР57-К/І.Литвина», «№БР908-К/Б. Василівну», «№БР-174/99-К/П.К.
+# Андріївну») — ініціал, а не індекс
 _INDEX = (r"(?-i:[А-ЯІЇЄҐA-Z]{1,5}|[а-яіїєґa-z]{1,5})(?![А-Яа-яІіЇїЄєҐґA-Za-z'’ʼ])"
-          r"(?!(?<=/[А-ЯІЇЄҐ])\.\s?(?-i:[А-ЯІЇЄҐ][а-яіїєґ'’ʼ]))")
+          r"(?!(?<=/[А-ЯІЇЄҐ])\.\s?(?-i:[А-ЯІЇЄҐ]))")
 
 
 def analyze_number_sign_context(text: str, match: re.Match) -> Optional[Dict]:
@@ -404,7 +417,8 @@ def looks_like_pib_line(line: str) -> bool:
             capitalize_sequence = 0
             continue
         clean_word = strip_word(word, leading_punct=True)
-        if (clean_word and len(clean_word) > 2 and clean_word[0].isupper() and looks_like_name(clean_word)):
+        if (clean_word and (len(clean_word) > 2 or is_short_known_name(clean_word))
+                and clean_word[0].isupper() and looks_like_name(clean_word)):
             capitalize_sequence += 1
             max_sequence = max(max_sequence, capitalize_sequence)
         else:
@@ -416,8 +430,8 @@ def looks_like_pib_line(line: str) -> bool:
 
 def _is_given_name(word: str) -> bool:
     """Відоме ім'я з великої літери (не капсом)."""
-    return len(word) > 2 and word[0].isupper() and word[1:].islower() and looks_like_name(word) \
-        and analyze_name(word).known
+    return (len(word) > 2 or is_short_known_name(word)) and word[0].isupper() and word[1:].islower() \
+        and looks_like_name(word) and analyze_name(word).known
 
 
 def _known_name_next_to_name(words: List[str]) -> bool:
@@ -598,7 +612,8 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
     if pib_start_index != -1:
         starts.append((pib_start_index, True))
     for i, part in enumerate(parts):
-        if i != pib_start_index and i not in rank_tokens and is_pib_anchor(part):
+        if i != pib_start_index and i not in rank_tokens and (
+                is_pib_anchor(part) or is_short_known_name(strip_word(part, leading_punct=True))):
             starts.append((i, False))
     if not starts: return None, None, identifier
 
@@ -727,7 +742,9 @@ def roles_plausible(pib_words: List[str], after_rank: bool = False) -> bool:
         return True
     surname, name, patronymic, _order = assign_pib_roles(pib_words)
     name_low = fold_homoglyphs(_strip_word(name))
-    if name_low.endswith(_NOT_A_FIRST_NAME_ENDINGS):
+    # Відоме ім'я в давальному на «-ому» («Пахому») — не прикметник: до 3.2.2
+    # «сержанту Кучеру Пахому Леонідовичу» лишалось відкритим цілком
+    if name_low.endswith(_NOT_A_FIRST_NAME_ENDINGS) and not analyze_name(name_low).known:
         return False
     if name_low.endswith(_PLURAL_LIKE_ENDINGS) and not analyze_name(name_low).known:
         return False
@@ -804,7 +821,10 @@ def _extract_pib_words(parts, start: int, after_rank: bool, blocked: Optional[Se
         if idx > 0 and blocked and start + idx in blocked:
             break
         clean = strip_word(word)
-        if looks_like_name(word):
+        # Одразу після звання стоїть прізвище, а не дієслово: «сержанта
+        # Лопати Івана» (до 3.2.2 «Лопати» бралось за інфінітив, і ПІБ
+        # лишався відкритим)
+        if looks_like_name(word, verbs=not (after_rank and idx == 0)):
             pib_words.append(clean)
         elif idx == 0 and after_rank and _rank_word_as_surname(
                 word, parts[start + 1] if start + 1 < len(parts) else None):
@@ -828,11 +848,22 @@ def _extract_pib_words(parts, start: int, after_rank: bool, blocked: Optional[Se
     # «Доповів Юлія ПЕТРЕНКО», «Виконавець Олег КОВАЛЬ»: відоме ім'я з
     # прізвищем капсом — уже повне ПІБ, слово перед ним до нього не належить.
     # До 3.2.2 воно маскувалось як прізвище, а справжнє прізвище — як по батькові
-    if len(pib_words) == 3 and not after_rank:
+    # «Ткач Йосип|Ткачем Йосипом Леонідовичем»: третє слово — не по батькові,
+    # а за ним ім'я та по батькові — це прізвище наступної особи. До 3.2.2
+    # воно маскувалось як по батькові першої
+    if len(pib_words) == 3 and start + 4 < len(parts) and not ends_clause(parts[start + 2]) \
+            and not ends_clause(parts[start + 3]):
+        if (not is_patronymic_word(pib_words[2], pib_words[1]) and not is_patronymic_word(pib_words[1], pib_words[0])
+                and looks_like_name(parts[start + 3]) and looks_like_name(parts[start + 4])
+                and is_patronymic_word(parts[start + 4], parts[start + 3])):
+            pib_words = pib_words[:2]
+    # Після звання перше слово — прізвище особи зі званням («майор Коваль
+    # <таб>Марко КОВАЛЬ»): до 3.2.2 друге прізвище маскувалось як по батькові
+    if len(pib_words) == 3:
         first, second, third = (unicodedata.normalize("NFC", w) for w in pib_words)
         if (_is_given_name(second) and _caps_word(third) and not _caps_word(first)
                 and not _is_given_name(first) and not is_patronymic_word(third, second)):
-            return []
+            return pib_words[:1] if after_rank else []
     # «Дорошенко Максим<таб>Максим ДОРОШЕНКО»: третє слово — відоме ім'я, а
     # за ним прізвище капсом — це наступна особа. До 3.2.2 друге «Максим»
     # маскувалось як по батькові, а прізвище після нього лишалось відкритим

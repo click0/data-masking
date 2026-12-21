@@ -13,7 +13,7 @@ import functools
 import json
 import random
 import re
-from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Pattern, Set, Tuple, Union
 
 from datamasking import _jsontext
 from datamasking.masking import constants as _cfg
@@ -142,6 +142,11 @@ def _is_surname_candidate(word: str) -> bool:
     if clean.lower() in _cfg.EXCLUDE_WORDS_LOWER:
         return False
     if clean.lower() in _cfg.RANKS_LIST_LOWER:
+        return False
+    # Перше слово складеного звання («СТАРШОГО лейтенанта», «Молодшому
+    # сержанту») — не прізвище: до 3.2.2 у «Н.СТАРШОГО ЛЕЙТЕНАНТА» воно
+    # маскувалось як прізвище з ініціалом, і звання не відновлювалось
+    if fold_rank_homoglyphs(clean) in _rank_form_sets()[1]:
         return False
     parts = [p for p in clean.split('-') if p]
     if not parts:
@@ -314,6 +319,16 @@ def _mask_initials_pib(text: str, masking_dict: Dict, instance_counters: Dict) -
         if mask_initials:
             masked_letters = [_mask_initial(i, surname) for i in initials]
             masked_ini = sep.join(masked_letters) + tail
+            # Не маска інших ініціалів документа (з 3.2.2): «І.М.» і «М.Ю.» з
+            # однією маскою розрізняв лише номер входження
+            others = {str(info.get("masked_as", "")).lower()
+                      for key, info in masking_dict["mappings"]["initials"].items()
+                      if key != orig_ini and isinstance(info, dict)}
+            for salt in range(1, 6):
+                if orig_ini in masking_dict["mappings"]["initials"] or masked_ini.lower() not in others:
+                    break
+                masked_letters = [_mask_initial(i, f"{surname}#{salt}") for i in initials]
+                masked_ini = sep.join(masked_letters) + tail
             # Зберігаємо у mapping — інакше unmask не зможе відновити ініціали
             masked_ini = add_to_mapping(masking_dict, instance_counters,
                                         "initials", orig_ini, masked_ini)
@@ -348,6 +363,10 @@ def _get_rank_forms_re() -> Pattern[str]:
 
 
 _TOKEN_RE = re.compile(r"\d+(?:[./-]\d+)*|[А-ЯІЇЄҐа-яіїєґA-Za-z][А-ЯІЇЄҐа-яіїєґA-Za-z'’ʼ" + _JOIN + r"-]*")
+
+# Частини токена, які unmask бачить окремими словами: через дефіс, «‘», «`»
+# чи невидимий символ
+_TOKEN_PART_RE = re.compile("[-" + re.escape(_cfg.JOINER_CHARS) + "]+")
 
 # Число з літерним індексом («81-ОС», «3-го», «12/ОКП») — маска номера з
 # літерами шукається при unmask цілою, тож і відкрите таке число — слово
@@ -430,7 +449,7 @@ def _instance_counts(masking_dict: Dict) -> Dict[str, int]:
 
 
 def _unmasked_residue(text: str, masking_dict: Dict, instance_counters: Dict,
-                      kept: Optional[List[Tuple[str, str]]]) -> Tuple[set, set]:
+                      kept: Optional[List[Tuple[str, str]]]) -> Tuple[set, set, set]:
     """Що після маскування лишиться в тексті відкритим: (звання за називною
     формою, слова/числа в нижньому регістрі). Маска не має з ними збігатися,
     інакше unmask міняє їх місцями: «Командир роти капітан», «рядовий склад»,
@@ -453,6 +472,15 @@ def _unmasked_residue(text: str, masking_dict: Dict, instance_counters: Dict,
     for m in _TOKEN_RE.finditer(text):
         tok = m.group(0).lower()
         token_counts[tok] = token_counts.get(tok, 0) + 1
+        # Слово перед лапкою, «`» чи дефісом і частини слова через дефіс —
+        # для unmask окремі слова (межа маски — лише літера й апостроф між
+        # літерами). До 3.2.2 рахувався лише токен цілком («іван`», «іван-»),
+        # маска могла збігтися з таким відкритим словом, і unmask його заміняв
+        if not tok.isalnum():
+            for part in _TOKEN_PART_RE.split(tok):
+                part = part.strip("'’ʼ")
+                if part and part != tok:
+                    token_counts[part] = token_counts.get(part, 0) + 1
     # «3-го», «81-ОС» цілими: до 3.2.2 рахувались лише «3» і «го», маска номера
     # «№ 4-го» → «3-го» збігалась із відкритим «капітану 3-го рангу», і unmask
     # повертав номер не тому входженню
@@ -483,7 +511,7 @@ def _unmasked_residue(text: str, masking_dict: Dict, instance_counters: Dict,
     # і unmask віддавав її номер не тому входженню
     for tok in [t for t in token_residue if t[:1].isdigit()]:
         token_residue.update(re.findall(r'\d+', tok))
-    return rank_residue, token_residue
+    return rank_residue, token_residue, set(trial_dict["mappings"].get("surname", {}))
 
 
 _BROKEN_RANKS_RE: Optional[Pattern[str]] = None
@@ -637,7 +665,30 @@ def _mask_quoted_ranks(text: str, masking_dict: Dict, instance_counters: Dict) -
         low = inner.lower()
         if low not in _cfg.ALL_RANK_FORMS_LOWER or low in already:
             continue
+        # Цей прохід іде після основного, тож номер входження тут — не за
+        # порядком тексту. Поки маска має один оригінал, це нічого не важить;
+        # якщо ж вона спільна з іншим званням (вільних звань не лишилось),
+        # unmask за номером повернув би не те звання (до 3.2.2). Таке звання
+        # в лапках лишається як є
+        saved_ranks = copy.deepcopy(masking_dict["mappings"].get("rank", {}))
+        saved_counters = dict(instance_counters)
+        saved_statistics = dict(masking_dict.get("statistics", {}))
         masked = mask_rank_preserve_case(inner, masking_dict, instance_counters)
+        owners: Dict[str, Set[str]] = {}
+        for original, info in masking_dict["mappings"].get("rank", {}).items():
+            if isinstance(info, dict) and "masked_as" in info:
+                owners.setdefault(str(info["masked_as"]).lower(), set()).add(str(original).lower())
+        # Запис, до якого щойно додано входження, — це звання з лапок
+        new_mask = next((str(info["masked_as"]).lower() for original, info in masking_dict["mappings"]["rank"].items()
+                         if isinstance(info, dict)
+                         and info.get("instances") != saved_ranks.get(original, {}).get("instances")), None)
+        if masked != inner and new_mask is not None and len(owners.get(new_mask, ())) > 1:
+            masking_dict["mappings"]["rank"] = saved_ranks
+            instance_counters.clear()
+            instance_counters.update(saved_counters)
+            if "statistics" in masking_dict:
+                masking_dict["statistics"] = saved_statistics
+            continue
         if masked == inner:
             continue
         already.add(masked.lower())
@@ -925,11 +976,20 @@ def _mask_known_surnames_standalone(text: str, masking_dict: Dict, instance_coun
         for info in category.values() if isinstance(info, dict) and info.get("masked_as")
     }
 
+    # Слова звань у тексті (і масок звань): «Старшому» у «Старшому сержанту» —
+    # не прізвище «Старший» в іншому відмінку. До 3.2.2 після «сержанту
+    # СТАРШИЙ» перше слово маски звання маскувалось як це прізвище, і звання
+    # не відновлювалось
+    in_rank = bytearray(len(text) + 1)
+    for found in _get_rank_forms_re().finditer(text):
+        if any(ch.isspace() for ch in found.group(0)):
+            in_rank[found.start():found.end()] = b"\x01" * (found.end() - found.start())
+
     def _replace(m: "re.Match[str]") -> str:
         word: str = m.group(0)
         low = word.lower()
         if low in masks_lower or low in _cfg.EXCLUDE_WORDS_LOWER or low in _cfg.ABBREVIATION_WHITELIST \
-                or low in _cfg.RANKS_LIST_LOWER or not looks_like_name(word):
+                or low in _cfg.RANKS_LIST_LOWER or not looks_like_name(word) or in_rank[m.start()]:
             return word
         split = _surname.split_surname(word)
         stem, _ending, family = split
@@ -961,7 +1021,10 @@ def _mask_text_core(text: str, masking_dict: Dict, instance_counters: Dict,
     saved = _cfg.AVOID_RANK_MASKS
     try:
         # Звання і слова, що лишаться відкритими, — заборонені як маски (див. _unmasked_residue)
-        rank_residue, token_residue = _unmasked_residue(text, masking_dict, instance_counters, kept)
+        rank_residue, token_residue, surnames = _unmasked_residue(text, masking_dict, instance_counters, kept)
+        # Прізвища документа: відмінкові форми беруть основу з маски свого
+        # називного відмінка (surname.base_mask)
+        _surname.set_document_surnames(surnames)
         _cfg.AVOID_RANK_MASKS = frozenset(rank_residue) | _combining_rank_bases(text)
         _surname.set_residue(token_residue)
         text = _mask_text_core_impl(text, masking_dict, instance_counters, kept)
@@ -971,6 +1034,7 @@ def _mask_text_core(text: str, masking_dict: Dict, instance_counters: Dict,
         _cfg.OVI_RANK_BASES = saved_ovi
         _cfg.SPACED_RANK_BASES = saved_spaced
         _surname.set_residue(None)
+        _surname.set_document_surnames(())
     return ("\ufeff" + text) if bom else text
 
 
