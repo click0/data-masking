@@ -213,10 +213,20 @@ def mask_brigade_number(original: str, masking_dict: Dict, instance_counters: Di
         number, rest = match.group(1), match.group(2)
         seed = get_deterministic_seed(original)
         random.seed(seed)
-        new_number = random.randint(1, _cfg.BRIGADE_NUMBER_MAX if hasattr(_cfg, 'BRIGADE_NUMBER_MAX') else 160)
+        limit = _cfg.BRIGADE_NUMBER_MAX if hasattr(_cfg, 'BRIGADE_NUMBER_MAX') else 160
+        new_number = random.randint(1, limit)
         # Номер ніколи не збігається з оригіналом (до 3.1.8 — 7 номерів зі 160)
+        # і з маскою іншої бригади документа (з 3.2.3): «40 окремої
+        # механізованої бригади» і «66 окремої механізованої бригади» з однією
+        # маскою розрізняв лише номер входження, і після перестановки рядків
+        # замаскованого тексту unmask міняв їх місцями
+        taken = {mask.lower() for mask in _masks_in_use(masking_dict, "brigade_number")}
+        for _attempt in range(200):
+            if str(new_number) != number and f"{new_number}{rest}".lower() not in taken:
+                break
+            new_number = random.randint(1, limit)
         while str(new_number) == number:
-            new_number = random.randint(1, _cfg.BRIGADE_NUMBER_MAX if hasattr(_cfg, 'BRIGADE_NUMBER_MAX') else 160)
+            new_number = random.randint(1, limit)
         masked = f"{new_number}{rest}"
     return add_to_mapping(masking_dict, instance_counters, "brigade_number", original, masked)
 
@@ -261,10 +271,14 @@ def mask_date(original: str, masking_dict: Dict, instance_counters: Dict) -> str
             shift = random.randint(-30, 30) or random.choice((-1, 1))
             new_date = date_obj + timedelta(days=shift)
             # Маска не має збігатися з іншою датою документа (напр. датою
-            # закону, яка не маскується) — інакше unmask їх переплутає
+            # закону, яка не маскується) — інакше unmask їх переплутає.
+            # І з маскою іншої дати (з 3.2.3): дві дати з однією маскою
+            # розрізняв лише номер входження, і після перестановки рядків
+            # замаскованого тексту unmask міняв їх місцями
+            taken = _masks_in_use(masking_dict, "date")
             for attempt in range(1, 11):
                 probe = f"{day_fmt % new_date.day}.{month_fmt % new_date.month}.{new_date.year:04d}"
-                if not _surname.document_contains(probe):
+                if not _surname.document_contains(probe) and probe not in taken:
                     break
                 random.seed(get_deterministic_seed(f"{original}\x00{attempt}"))
                 shift = random.randint(-30, 30) or random.choice((-1, 1))
@@ -334,8 +348,10 @@ def mask_date_text(original: str, masking_dict: Dict, instance_counters: Dict) -
         new_year = str(int(year) + year_shift)
 
         masked_key = f"{new_day} {new_month} {new_year}"
+        # … і не з маскою іншої текстової дати (з 3.2.3; див. mask_date)
+        taken = _masks_in_use(masking_dict, "date_text")
         for attempt in range(1, 11):
-            if not _surname.document_contains(masked_key):
+            if not _surname.document_contains(masked_key) and masked_key not in taken:
                 break
             random.seed(get_deterministic_seed(f"{original_key}\x00{attempt}"))
             new_month = random.choice(available_months)

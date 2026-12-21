@@ -55,7 +55,22 @@ def make_doc(rng) -> str:
         return "\n".join(lines) + "\n"
     if k < 0.7:
         return numbers.make_doc(rng)[0].replace("\r\n", "\n")
-    return glue.make_doc(rng)[0]
+    if k < 0.92:
+        return glue.make_doc(rng)[0]
+    return dates_doc(rng)
+
+
+def dates_doc(rng) -> str:
+    """Many dates close to each other: a date is shifted by a few weeks, so
+    two of them easily get one mask."""
+    month, year = rng.randint(1, 12), rng.randint(2016, 2034)
+    lines = []
+    for day in rng.sample(range(1, 29), rng.randint(4, 9)):
+        if rng.random() < 0.6:
+            lines.append(f"Наказ від {day:02d}.{month:02d}.{year} № {rng.randint(1, 900)} про відпустку.")
+        else:
+            lines.append(f"Лист від {day} {rng.choice(F.MONTHS)} {year} року.")
+    return "\n".join(lines) + "\n"
 
 
 def shared_masks(mapping: Dict) -> List[str]:

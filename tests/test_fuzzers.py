@@ -21,12 +21,12 @@ if not (ROOT / "fuzz" / "__main__.py").exists():
     pytest.skip("the fuzzers are not part of the sdist", allow_module_level=True)
 sys.path.insert(0, str(ROOT))
 
-from fuzz import broken, common, edits, files, flags, glue, morph, numbers, people, soup, tools  # noqa: E402
+from fuzz import broken, common, edits, files, flags, glue, layout, morph, numbers, people, soup, tools  # noqa: E402
 from fuzz.__main__ import DEFAULT_SIZES, main  # noqa: E402
 
 # Скільки документів у цьому тесті: щоб увесь файл ішов кілька секунд
 SIZES = {"people": 25, "numbers": 25, "glue": 25, "soup": 40, "dense": 1, "mutate": 20, "flags": 20,
-         "morph": 25, "edits": 30, "files": 12, "broken": 25}
+         "morph": 25, "edits": 30, "files": 12, "broken": 25, "layout": 30}
 # Чого рушій не має робити на жодному вході
 NEVER = ("exception", "recursion", "timeout", "nondet", "crash", "traceback")
 
@@ -35,7 +35,7 @@ def _run(name, n, seed, out):
     if name in soup.GENERATORS:
         return soup.run(name, n, seed, out=out)
     modules = {"people": people, "numbers": numbers, "glue": glue, "flags": flags,
-               "morph": morph, "edits": edits, "files": files, "broken": broken}
+               "morph": morph, "edits": edits, "files": files, "broken": broken, "layout": layout}
     return modules[name].run(n, seed, out=out)
 
 
@@ -75,8 +75,8 @@ class TestGenerators:
         lambda rng: numbers.make_doc(rng)[0],
         lambda rng: glue.make_line(rng, [common.person(rng) for _ in range(3)])[0],
         soup.soup, soup.dense, soup.mutate,
-        morph.document, edits.make_doc, files.document, broken.document,
-    ], ids=["people", "numbers", "glue", "soup", "dense", "mutate", "morph", "edits", "files", "broken"])
+        morph.document, edits.make_doc, files.document, broken.document, layout.document,
+    ], ids=["people", "numbers", "glue", "soup", "dense", "mutate", "morph", "edits", "files", "broken", "layout"])
     def test_same_seed_same_documents(self, make):
         first = [make(random.Random(11)) for _ in range(2)]
         assert first[0] == first[1]
