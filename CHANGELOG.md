@@ -4,7 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [3.2.2] - 2026-12
+
+Patch release with the results of the sixth and seventh bug hunts after
+3.2.1. It fixes names and ranks that stayed open (first names that look like
+other words, a first name with a SURNAME in quotes, the rank written as
+`капітан 1 рангу`), text that was not restored (`--re-mask`, masked text
+edited before unmasking, names and ranks typed right next to numbers), and
+one person getting several different masks in a document. A release no
+longer needs a tag made by hand, and the fuzzers used in the bug hunts are
+part of the repository.
 
 ### Compatibility
 - Mappings made by earlier versions are unmasked as before, with two
