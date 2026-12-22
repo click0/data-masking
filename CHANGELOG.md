@@ -4,11 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [3.2.3] - 2026-12
 
-Found while checking the 3.2.2 release files, and with a new fuzzer written
-for it: names in text copied from tables and forms. All of it is present in
-3.2.2 and earlier versions.
+Patch release with what was found while checking the 3.2.2 release files,
+and with a new fuzzer written for it: names in text copied from tables and
+forms. It fixes names that stayed open right after a number or on a line
+next to another name, the letter index of a number that was not restored,
+and two dates or two brigades of a document getting the same mask. All of
+it is present in 3.2.2 and earlier versions.
 
 ### Compatibility
 - Mappings made by earlier versions are unmasked as before.
