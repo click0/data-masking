@@ -143,7 +143,7 @@ python diagnose_mapping.py              # in a folder with input.txt + input_rec
 
 ### Documents
 - **BR numbers** — 75/25/3400/Р, 818/856, 86319/06/1689/Р, 566
-- **Dates** — DD.MM.YYYY and D.M.YYYY (±30 days, never 0; also when glued to letters: `31.12.2024р.`); written-out dates (`«06» жовтня 2025 року`) get another day, month and ±1 year
+- **Dates** — DD.MM.YYYY and D.M.YYYY (±30 days, never 0; also when glued to letters: `31.12.2024р.`); written-out dates (`«06» жовтня 2025 року`) get another day, month and ±1 year; a range (`з 01.03 по 10.03.2024`, `з 5 по 15 березня 2024 року`, `з 01.03.2024 по 10.03.2024`) is shifted as a whole — the start by as much as the end (3.2.4)
 
 ### Exceptions
 - **Abbreviations** (never masked as a surname) — ЗСУ, МОУ, ВСУ, ДПСУ, НГУ, ДСНС, СБУ, ГУР, ТЦК, СП, КМУ, ОТЦКСП, ТВО, ТРО
@@ -165,11 +165,15 @@ Each occurrence is tracked individually:
 ```
 A surname is recognised as part of a name (`Прізвище Ім'я По батькові`, `Ім'я По батькові Прізвище`, or after a rank); once it is known in the document, every other occurrence of it — including other case forms — gets the same synthetic stem, and unmask restores each occurrence by its instance number. A first name with a patronymic and no surname is masked too (3.1.13): `Шановний Олегу Петровичу! → Шановний Омеляну Степановичу!`, `за підписом Олега Петровича → за підписом Омеляна Степановича`. A capitalised word in front of a full name (`Заява Петренка Олега Петровича`, `Характеристика Коваль Тетяни Сергіївни`) is left alone and the name after it is masked in full.
 
-Position titles and unit names written in capitals are not names (3.1.17–3.1.18): three or more words in capitals in a row without a patronymic and without a rank in front (`на посаду МАСКУВАЛЬНИКОМ ІМІТАЦІЙНОГО ВІДДІЛЕННЯ ІНЖЕНЕРНО-МАСКУВАЛЬНОГО ВЗВОДУ`, `з посади СТАРШОГО ОПЕРАТОРА РОЗРАХУНКУ`) stay as they are, and the real name next to them (`… солдата ПЕТРЕНКА ОЛЕГА ПЕТРОВИЧА`) is still masked. Word endings must fit the roles: a first name never ends in `-ого`/`-ому` (`Імітаційного`, `Старшого`) and ends in `-их`/`-ів` only if it is a known name (`Яків`); a surname in the instrumental (`Начальником`) needs a first name in the instrumental; words in `-ння`/`-ття`/`-ість` (`Відділення`, `Відповідальність`) are neither names nor surnames. Two words in capitals without a rank and without a patronymic are a name only when the second word is a known first name (`КОВАЛЬ ТЕТЯНА` yes, `ПОМІЧНИКА ГРАНАТОМЕТНИКА` and a rare `ПЕТРЕНКО АЙДЕР` no; `Петренко Айдер` and `рядового ПЕТРЕНКА АЙДЕРА` are masked). Known limitation: in `ВРУЧИТИ ГРАМОТУ ОЛЕГУ ПЕТРОВИЧУ ПЕТРЕНКУ` the first name and patronymic are masked, the surname after them is not — a word in capitals before a name-first order cannot be told from a surname.
+Labelled fields (3.2.4): one word after a label is masked in the role the label names — `Прізвище: Петренко`, `Ім'я<Tab>Іван`, `По батькові | Петрович`, `на прізвище Петренко`; a surname after the label of a person with a sign (`Виконавець: Коваль`, `Склав — Петренко`); a rank after `Звання:`. The labels themselves (`Прізвище`, `Ім'я`, `Посада`, `Дата` …) are never a name. In JSON the key gives the role: `surname` / `last_name` / `прізвище`, `first_name` / `ім'я` (under `name` only a known first name), `patronymic` / `middle_name` / `по батькові`, `rank` / `звання`.
+
+A name broken by a line end is masked as a whole: with a patronymic (`Петренка Івана` / `Івановича`) and, since 3.2.4, a surname with a known first name (`сержанта Петренка` / `Івана`) when their cases agree.
+
+Position titles and unit names written in capitals are not names (3.1.17–3.1.18): three or more words in capitals in a row without a patronymic and without a rank in front (`на посаду МАСКУВАЛЬНИКОМ ІМІТАЦІЙНОГО ВІДДІЛЕННЯ ІНЖЕНЕРНО-МАСКУВАЛЬНОГО ВЗВОДУ`, `з посади СТАРШОГО ОПЕРАТОРА РОЗРАХУНКУ`) stay as they are, and the real name next to them (`… солдата ПЕТРЕНКА ОЛЕГА ПЕТРОВИЧА`) is still masked. Word endings must fit the roles: a first name never ends in `-ого`/`-ому` (`Імітаційного`, `Старшого`) and ends in `-их`/`-ів` only if it is a known name (`Яків`); a surname in the instrumental (`Начальником`) needs a first name in the instrumental; words in `-ння`/`-ття`/`-ість` (`Відділення`, `Відповідальність`) are neither names nor surnames. Two words in capitals without a rank and without a patronymic are a name only when the second word is a known first name (`КОВАЛЬ ТЕТЯНА` yes, `ПОМІЧНИКА ГРАНАТОМЕТНИКА` and a rare `ПЕТРЕНКО АЙДЕР` no; `Петренко Айдер` and `рядового ПЕТРЕНКА АЙДЕРА` are masked). In `ВРУЧИТИ ГРАМОТУ ОЛЕГУ ПЕТРОВИЧУ ПЕТРЕНКУ` the surname is the word after the patronymic (since 3.2.4): the word in capitals before the first name is the object of the verb in front of it, or stands in another case than the name (`ГРАМОТА ОЛЕГУ ПЕТРОВИЧУ ПЕТРЕНКУ`). Without either sign (`ПЕТРЕНКУ ОЛЕГУ ПЕТРОВИЧУ ГРАМОТУ ВРУЧИТИ`) the first word is the surname.
 
 ### Preserving Grammatical Forms
 
-Ranks are recognised next to a name (or in quotes as a standalone value); a rank word in running text (`рядовий склад`, `Командир роти капітан`) is left as it is — and masks never collide with it. Real output (3.1.x):
+Ranks are recognised next to a name, after the label `Звання:` or in quotes as a standalone value; an abbreviated first word (`ст. сержант`, `мол. лейтенанта`, `гол. сержанту`) is the same rank as the full one (3.2.4; the mask is a full rank, unmask gives the abbreviation back). A rank word in running text (`рядовий склад`, `Командир роти капітан`) is left as it is — and masks never collide with it. Real output (3.1.x):
 
 **Rank declension** (the surname keeps its case ending):
 ```
@@ -550,7 +554,8 @@ a motivated adversary with knowledge of the context.
 - Use the latest script versions
 
 ### Ranks are not masked
-- Make sure `masking_rules.enable_ranks: true` and that the rank stands next to a name
+- Make sure `masking_rules.enable_ranks: true` and that the rank stands next to a name, after the label `Звання:` or in quotes
+- Abbreviations with a hyphen (`к-н`, `л-т`, `п/п-к`) are not taken for ranks; `ст.`, `мол.`, `гол.` before a rank are
 - Update to the latest version
 
 ### Abbreviations are being masked

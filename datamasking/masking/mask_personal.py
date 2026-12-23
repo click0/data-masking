@@ -148,7 +148,8 @@ def mask_surname(original: str, masking_dict: Dict, instance_counters: Dict) -> 
                     avoid = forbidden | taken | {m.lower() for m in masked_parts}
                     # Частина у відмінку («Дорошенку-Ґудзю») — від маски своєї
                     # називної форми, як і окреме прізвище
-                    mp = _surname.base_mask(part, masking_dict, avoid) or synthesize_surname(part, forbidden=avoid)
+                    mp = (_surname.base_mask(part, masking_dict, avoid) or paradigm_mask(part, masking_dict, avoid)
+                          or synthesize_surname(part, forbidden=avoid))
                     masked_parts.append(_apply_original_case(part, mp))
                 if '-'.join(masked_parts).lower() not in forbidden:
                     break
@@ -278,6 +279,34 @@ def _variant_of(candidate: str, nominative: str) -> bool:
     return common >= 4 and abs(len(a) - len(b)) <= 1
 
 
+def _one_name(nominative: str, gender: str) -> str:
+    """«Кирил» і «Кирило» — одне ім'я: непрямі відмінки в них однакові
+    («Кирила», «Кирилом»), і розбір зводить їх до «Кирило». До 3.2.4 «Кирил»
+    у називному мав власну маску — одна людина діставала два імені."""
+    if gender == 'male' and nominative and nominative[-1] not in "аеиіоуюяь":
+        longer = analyze_name(nominative + "о", 'male')
+        if longer.known and longer.case == NOMINATIVE and longer.nominative == nominative + "о":
+            return str(longer.nominative)
+    return nominative
+
+
+def _mask_of_the_same_name(entries: Dict, nominative: str, gender: str) -> Optional[str]:
+    """Ім'я-маска (називний, з великої), яку в цьому документі вже має інша
+    форма того самого імені. Коли вільних імен на літеру не лишилось («Юліана»
+    і «Юлія» в одному документі), кожна форма шукала маску наново за іншого
+    стану документа: до 3.2.4 «Юліана» ставала «Юстина», а «Юліані» — «Олені»."""
+    for other, info in entries.items():
+        if not isinstance(info, dict) or not info.get("masked_as"):
+            continue
+        form = analyze_name(str(other), gender)
+        if not form.known or form.gender != gender or _one_name(form.nominative, gender) != nominative:
+            continue
+        mask_form = analyze_name(str(info["masked_as"]), gender, form.case)
+        if mask_form.known and mask_form.case == form.case:
+            return str(mask_form.nominative).capitalize()
+    return None
+
+
 def _merges_cases(candidate: str, nominative: str, gender: str, vocabulary: Set[str]) -> bool:
     """Ім'я-маска має однакову форму у двох відмінках, які оригінал розрізняє
     («Любов»: родовий і давальний — «Любові»; «Людмила» — «Людмили» /
@@ -342,8 +371,9 @@ def mask_name(original: str, masking_dict: Dict, instance_counters: Dict,
                     gender_hint = pat_form.gender
         form = analyze_name(original, gender_hint if gender_hint in ('male', 'female') else None, case_hint)
         case, gender = form.case, form.gender
+        nominative = _one_name(form.nominative, form.gender)
         if not _cfg.PRESERVE_GENDER:
-            gender = pseudo_gender(form.nominative)
+            gender = pseudo_gender(nominative)
 
         # Генеруємо нове ім'я (у називному) з тією ж першою літерою; оригінал
         # виключаємо з кандидатів явно — інакше єдина кандидатка на літеру
@@ -355,11 +385,11 @@ def mask_name(original: str, masking_dict: Dict, instance_counters: Dict,
         # Регістр seed-а — завжди «з великої», як пишуть імена: до 3.2.2 він
         # брався з оригіналу, і «ЮХИМ» у шапці та «Юхима» в тексті (одна
         # людина) діставали різні імена-маски
-        lemma = _apply_original_case("Аа", form.nominative)
+        lemma = _apply_original_case("Аа", nominative)
         seed = get_deterministic_seed(lemma)
         doc_words = _surname.residue_vocabulary()
         new_name = generate_easy_name(gender, first_letter, seed, max_attempts=50,
-                                      exclude=form.nominative, forbidden=doc_words)
+                                      exclude=nominative, forbidden=doc_words)
         masked = decline_name(new_name, case, gender)
 
         # Страховка: маска ніколи не є тим самим ім'ям (у будь-якому відмінку)
@@ -377,14 +407,23 @@ def mask_name(original: str, masking_dict: Dict, instance_counters: Dict,
         rejected: Set[str] = set()
         attempts = 0
         first_valid: Optional[tuple] = None
+        same = _mask_of_the_same_name(masking_dict["mappings"]["name"], nominative, gender)
+        if same is not None:
+            declined = decline_name(same, case, gender)
+            # … якщо ця форма маски не є словом, що лишається в документі
+            # відкритим: тоді unmask замінив би й те слово
+            if not (same_name_forms(declined, original) or same_name_forms(same, nominative)
+                    or declined.lower() in doc_words):
+                new_name, masked = same, declined
+                attempts = 10
         while attempts < 10:
             valid = not (same_name_forms(masked, original) or same_name_forms(new_name, original)
-                         or same_name_forms(new_name, form.nominative) or masked.lower() in doc_words
-                         or _variant_of(new_name, form.nominative))
+                         or same_name_forms(new_name, nominative) or masked.lower() in doc_words
+                         or _variant_of(new_name, nominative))
             if valid:
-                if not (_merges_cases(new_name, form.nominative, gender, _surname.document_vocabulary())
+                if not (_merges_cases(new_name, nominative, gender, _surname.document_vocabulary())
                         or _mask_of_another_name(masking_dict["mappings"]["name"], new_name, gender,
-                                                 original, form.nominative)):
+                                                 original, nominative)):
                     first_valid = None
                     break
                 if first_valid is None:
@@ -392,7 +431,7 @@ def mask_name(original: str, masking_dict: Dict, instance_counters: Dict,
             rejected.add(new_name.lower())
             seed = get_deterministic_seed(lemma + str(attempts))
             new_name = generate_easy_name(gender, first_letter, seed, max_attempts=50,
-                                          exclude=form.nominative, forbidden=doc_words | rejected)
+                                          exclude=nominative, forbidden=doc_words | rejected)
             masked = decline_name(new_name, case, gender)
             attempts += 1
         if first_valid is not None:

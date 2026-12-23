@@ -226,12 +226,14 @@ class TestRealNamesStillMasked:
         masked, _ = _rt("рядового ПЕТРЕНКА АЙДЕРА")
         assert "ПЕТРЕНК" not in masked and "АЙДЕР" not in masked
 
-    def test_name_first_after_caps_words_known_limitation(self):
-        # Слово капсом перед порядком «Ім'я По батькові Прізвище» не відрізнити
-        # від прізвища: ім'я й по батькові маскуються, прізвище після них — ні
+    def test_name_first_after_caps_words(self):
+        # Слово капсом перед порядком «Ім'я По батькові Прізвище» — додаток
+        # дієслова, а прізвище стоїть після по батькові (до 3.2.4 — відоме
+        # обмеження: маскувалось «ГРАМОТУ», а «ПЕТРЕНКУ» лишалось відкритим)
         masked, mapping = _rt("ВРУЧИТИ ГРАМОТУ ОЛЕГУ ПЕТРОВИЧУ ПЕТРЕНКУ")
-        assert "ОЛЕГУ" not in masked and "ПЕТРОВИЧУ" not in masked
-        assert _people(mapping)["name"] == {"ОЛЕГУ"} and _people(mapping)["patronymic"] == {"петровичу"}
+        assert masked.startswith("ВРУЧИТИ ГРАМОТУ ")
+        assert "ОЛЕГУ" not in masked and "ПЕТРОВИЧУ" not in masked and "ПЕТРЕНКУ" not in masked
+        assert _people(mapping) == {"surname": {"ПЕТРЕНКУ"}, "name": {"ОЛЕГУ"}, "patronymic": {"петровичу"}}
 
     def test_caps_list_line_is_not_a_heading(self):
         masked, mapping = _rt("КОВАЛЬ ТЕТЯНА — ІВАНОВ ПЕТРО")

@@ -47,7 +47,10 @@ class TestMaskCollisions:
         assert "778 одиниць" in masked and "№ 778" not in masked
 
     def test_name_mask_avoids_word_in_document(self):
-        masked, mapping = _rt("Ім'я: Ігор\nПетренко Іван Іванович")
+        # «Позивний: Ігор» лишається відкритим («Ім'я: Ігор» з 3.2.4 маскується
+        # як поле з міткою), тож маска імені не має з ним збігтися
+        masked, mapping = _rt("Позивний: Ігор\nПетренко Іван Іванович")
+        assert "Позивний: Ігор" in masked
         assert mapping["mappings"]["name"]["Іван"]["masked_as"] != "Ігор"
 
     def test_date_mask_avoids_legal_act_date(self):

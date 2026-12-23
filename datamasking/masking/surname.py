@@ -166,6 +166,9 @@ def document_vocabulary() -> Set[str]:
     return _document_vocab
 
 
+_YIN_RE = re.compile(r"(.+)їн(им|ою|ої|ій|а|у)?")
+
+
 def split_surname(word: str) -> Tuple[str, str, str]:
     """Повертає (основа, закінчення, родина) для нижнього регістру *word*.
 
@@ -173,6 +176,13 @@ def split_surname(word: str) -> Tuple[str, str, str]:
     закінчення порожнє, основа = усе слово, родина "".
     """
     w = clean_word(word).lower()
+    # «Ільїн», «Мар'їна», «Ільїним»: «-їн» після «ь», апострофа чи голосної —
+    # та сама родина «-ін». Основа маски закінчується на приголосну, тож її
+    # закінчення — з «і» («Ілусіна»). До 3.2.4 такі форми не мали родини, і
+    # «Ільїна» та «Ільїним» діставали різні основи
+    yin = _YIN_RE.fullmatch(w)
+    if yin and len(yin.group(1)) >= MIN_STEM:
+        return yin.group(1), "ін" + (yin.group(2) or ""), "ін"
     for ending, family in _ENDINGS:
         if w.endswith(ending) and len(w) - len(ending) >= MIN_STEM:
             # «-ім» — лише м'яка відміна після «н» (Задорожнім), не «Акім»
@@ -398,8 +408,19 @@ def paradigm_mask(original: str, masking_dict: Dict, forbidden: Set[str]) -> Opt
     if own is None:
         return None
     stem, ending = own
+    # Інші форми — цілі прізвища і частини подвійних («Квітки-Основ'яненка»
+    # поруч із «Квітці-Основ'яненку»: до 3.2.4 частини зводились лише до
+    # називного, а без нього діставали різні маски)
+    others: List[Tuple[str, Dict[str, str]]] = []
     for other, info in masking_dict.get("mappings", {}).get("surname", {}).items():
-        if not isinstance(info, dict) or not info.get("masked_as") or clean_word(other).lower() == original.lower():
+        if not isinstance(info, dict) or not info.get("masked_as"):
+            continue
+        others.append((other, info))
+        whole, mask_parts = clean_word(str(other)).split("-"), str(info["masked_as"]).split("-")
+        if len(whole) == 2 and len(mask_parts) == 2 and all(len(part) >= 3 for part in whole):
+            others += [(part, {"masked_as": mask}) for part, mask in zip(whole, mask_parts)]
+    for other, info in others:
+        if clean_word(other).lower() == original.lower():
             continue
         theirs = _plain_paradigm(other)
         if theirs is None:
@@ -500,6 +521,10 @@ def _noun_stems(nominative: str) -> List[str]:
         vowel, last = core[-2], core[-1]
         if vowel in "ео" and len(core) >= 4 and core[-3] in _ANY_CONSONANT:
             stems.append(core[:-2] + last)                 # орел → орл, садок → садк, кравець → кравц
+            # Без голосної основи не буває: «швець» → «шевц» (Шевця), «жнець» →
+            # «женц». До 3.2.4 «Швець» і «Шевця» мали різні маски
+            if not any(ch in "аеєиіїоуюя" for ch in stems[-1]):
+                stems.append(stems[-1][:1] + "е" + stems[-1][1:])
         if vowel == "є" and len(core) >= 4:
             stems.append(core[:-2] + "й" + last)           # заєць → зайц
         if vowel == "і":
@@ -513,7 +538,8 @@ def _oblique_case(nominative: str, form: str) -> Optional[Tuple[str, str]]:
     відміни: на приголосний (-ь, -й теж), на -а / -я, на -о. Кличного немає:
     «Сало» читалось би як кличний від «Сала»."""
     n, f = nominative, form
-    if n == f or len(n) < 3 or n[:2] != f[:2]:
+    # Друга літера може чергуватись: «кіт» — «кота», «швець» — «шевця»
+    if n == f or len(n) < 3 or n[:1] != f[:1]:
         return None
     last = n[-1]
     if last == "а":
@@ -547,7 +573,10 @@ def _inflect(mask: str, case: str, ending: str, soft_original: bool) -> Optional
     на «-ь» чи на приголосний: тоді після приголосного маски закінчення
     лишається таким, як в оригіналі, де це можливо («Коваля» → «Коваря»)."""
     last = mask[-1:]
-    if mask.endswith(("ий", "ій")) or not last:
+    # Маска на «-ій» іменника («Лебідь» → «Лебій») відмінюється як іменник на
+    # «-й» («Лебія»): до 3.2.4 її вважали прикметником, і «Лебедя» діставало
+    # іншу основу. Маска на «-ий» — прикметник, його так не провідміняти
+    if mask.endswith("ий") or (mask.endswith("ій") and not soft_original) or not last:
         return None
     if last == "а":
         base = mask[:-1]
@@ -613,7 +642,13 @@ def _nominative_of(word: str) -> Optional[Tuple[str, str, str]]:
     """(називний, відмінок, закінчення) для форми *word* серед прізвищ
     документа. З кількох кандидатів — той, що сам не є непрямою формою іншого
     («салу»: від «сало», а не від «сала» — це теж форма «сало»)."""
-    group = _document_surnames.get(word[:2], ())
+    group = list(_document_surnames.get(word[:2], ()))
+    if len(word) > 2 and word[1] in "ое":
+        # «кота» — від «кіт» (і → о/е в закритому складі), «шевця» — від
+        # «швець»: називний стоїть під іншими першими літерами. До 3.2.4 такі
+        # форми не зводились до називного й діставали власну маску
+        for key in (word[0] + "і", word[0] + word[2]):
+            group += [n for n in _document_surnames.get(key, ()) if n not in group]
     found = [(n,) + relation for n in group for relation in [_oblique_case(n, word)] if relation
              and not _is_oblique_of_absent_nominative(n, group)]
     if not found:

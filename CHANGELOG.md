@@ -4,6 +4,119 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+The known limitations of 3.2.3 and earlier versions, removed one by one:
+fields with a label, names broken by a line end, ranges of dates, abbreviated
+ranks, surnames whose stem changes between cases, and text that is not a
+name but was masked as one.
+
+### Compatibility
+- Mappings made by earlier versions are unmasked as before. Mappings made by
+  this version are read by earlier ones: a range of dates is an ordinary
+  entry of the `date` category.
+- Masks change where the cases below apply — in 124 of the 617 documents of
+  the test corpus; all 617 are restored exactly. The largest groups: a
+  range of dates is one mask now, the case forms of some surnames share a
+  stem, and a labelled field is masked.
+- A rank after the label `Звання:` and a rank under the JSON key `rank` are
+  masked without a name next to them. A rank word in running text is left
+  as it is, as before.
+- The words of `dictionaries.words` now include the labels of form fields
+  (`прізвище`, `ім'я`, `посада`, `дата`, `підпис` …), the secrecy marking
+  (`таємно`, `цілком`) and post titles in more cases (`начальнику`,
+  `командувачу`, `головнокомандувачу` …). A `config.yaml` copied from an
+  earlier version keeps its own list; add the words to get the same result.
+
+### Fixed — data left unmasked
+- Fields with a label: `Прізвище: Петренко`, `Ім'я<Tab>Іван`, `По батькові |
+  Петрович`, `Звання: сержант` — one word after a label was never masked,
+  because a name was looked for as two or three words, and a rank only next
+  to a name. With a tab or a table bar the label itself was masked as a
+  surname and the value as a first name. The value is now masked in the role
+  its label names; a surname after the label of a person (`Виконавець:
+  Коваль`, `Склав — Петренко`) too.
+- JSON: a value under a key that names its role — `surname`, `last_name`,
+  `прізвище`, `first_name`, `ім'я`, `patronymic`, `middle_name`, `rank`,
+  `звання` — stayed open when it was a single word. Under the key `name` only
+  a known first name is masked.
+- A surname and a first name broken by a line end (`сержанта Петренка` /
+  `Івана медаллю`, `Коваль` / `Тетяна прибула`, a name written one word per
+  line): the part on the other line stayed open, or both did. The lines are
+  joined when the first name is a known one and its case fits the surname
+  and the rank in front of it.
+- `ВРУЧИТИ ГРАМОТУ ОЛЕГУ ПЕТРОВИЧУ ПЕТРЕНКУ`, `ГРАМОТА ОЛЕГУ ПЕТРОВИЧУ
+  ПЕТРЕНКУ`: the word before the first name was masked as the surname, and
+  the surname after the patronymic stayed open. The word before the name is
+  not the surname when it is the object of the verb in front of it or stands
+  in another case than the name.
+- The start of a range of dates without a year — `з 01.03 по 10.03.2024`,
+  `01-10.03.2024`, `з 5 по 15 березня 2024 року` — stayed open and exact.
+  The range is masked as one value; its start moves by as many days as its
+  end.
+- `майстер-сержанта Чорновола | МАР'ЯНЕНКА Валентина Георгійовича`: the
+  surname after the rank got the mask of a first name; in `прапорщику
+  КАПУСТІ;Емма КАПУСТА` the second surname was masked as a patronymic.
+
+### Fixed — one person, one mask
+- Surnames whose first letters change between cases — `Кіт` / `Кота`,
+  `Швець` / `Шевця` — and `Лебідь` / `Лебедя`, `Ільїн` / `Ільїним` got a
+  different mask stem for the nominative and for the other cases. With the
+  nominative in the document all forms now take its mask (`Кота` → `Кі…`).
+- The case forms of a double surname without its nominative in the document
+  (`Квітки-Основ'яненка`, `Квітці-Основ'яненку`) got different stems.
+- `Кирил` and `Кирилом` (one first name with two nominatives, `Кирил` and
+  `Кирило`) got different mask names. So did the forms of a first name in a
+  document that uses up the names on its letter (`Юліана` → `Юстина`,
+  `Юліані` → `Олені`): a form now takes the mask another form of the same
+  name already has.
+- `ст. сержант Петренко` was masked as `ст. старший сержант …`: the
+  abbreviation stayed and the rest became a rank of two words. `ст.`, `мол.`
+  and `гол.` before a rank are the first word of that rank; the mask is a
+  full rank and unmasking gives the abbreviation back.
+
+### Fixed — ranges of dates
+- `з 01.03.2024 по 10.03.2024`: each date was shifted on its own, so the
+  masked range could run backwards (`з 19.03.2024 по 03.03.2024`). Two full
+  dates joined by `по`, `до` or a dash are shifted together.
+
+### Fixed — unmasking of edited text
+- A number masked as a single digit (`№ 2` → `№ 1`) was confused with other
+  numbers added to the masked text — line numbering `1.`, `2.` first of all:
+  the added `1.` was restored as the number of the order. When a mask made
+  of digits stands both right after `№` (or further in a list of numbers)
+  and elsewhere, only the occurrences in the place of a number are restored.
+
+### Fixed — text changed where there is no personal data
+- Words in Latin letters (`Instance Tracking`, `Data Masking System`,
+  `GitHub Actions`) were masked as a name, with masks that mixed two
+  alphabets. Latin words are a name only when one of them is a
+  transliterated first name (`Petrenko Ivan`).
+- `ТАЄМНО Головнокомандувачу Збройних Сил`, `Командувачу Сухопутних військ`
+  at the top of a document were masked as a surname with a first name.
+- `Посада: командир` on the line after a rank: the label was masked as a
+  surname.
+
+### Changed — development tools
+- `python -m fuzz layout` also makes cards of a person with labelled fields;
+  `numbers` makes ranges of dates and checks their start; `morph` accepts
+  the first letters of the nominative for a surname whose letters change.
+  On 1500 documents (seed 1) version 3.2.3 gives: `layout` — 1044 words left
+  open, 323 labels changed and 302 ranks left as they are; `numbers` — 533
+  ranges with the start open or after the end; `morph` — 24 surnames with
+  two masks. This version gives none of them.
+
+### Still open
+- Rank abbreviations with a hyphen (`к-н`, `л-т`, `п/п-к`) are not
+  recognised as ranks.
+- A text range with a capitalised month (`з 5 по 15 Березня 2024`) is masked
+  as before: the end only.
+- The mask of a first name keeps its first letter, so in a document with
+  several people it can be the real first name of another of them, and two
+  similar names (`Юлія`, `Юліана`) can share one mask.
+- Phone numbers, IBAN and e-mail addresses are not masked: there are no
+  such data types yet.
+
 ## [3.2.3] - 2026-12
 
 Patch release with what was found while checking the 3.2.2 release files,
