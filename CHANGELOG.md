@@ -4,12 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [3.2.4] - 2026-12
 
-The known limitations of 3.2.3 and earlier versions, removed one by one:
-fields with a label, names broken by a line end, ranges of dates, abbreviated
-ranks, surnames whose stem changes between cases, and text that is not a
-name but was masked as one.
+Patch release that removes the known limitations of 3.2.3 and earlier
+versions one by one: fields with a label, names broken by a line end, ranges
+of dates, abbreviated ranks, surnames whose stem changes between cases, and
+text that is not a name but was masked as one.
 
 ### Compatibility
 - Mappings made by earlier versions are unmasked as before. Mappings made by
