@@ -251,18 +251,55 @@ def mask_date(original: str, masking_dict: Dict, instance_counters: Dict) -> str
     відкритою). Дати документів (2015–2035) після зсуву лишаються в цих
     межах, як і раніше; давніші (дати народження) просто зсуваються.
     """
-    if original in masking_dict["mappings"]["date"]:
-        masked = masking_dict["mappings"]["date"][original]["masked_as"]
+    masked = _date_mask(original, masking_dict)
+    if masked is None:
+        return original
+    return add_to_mapping(masking_dict, instance_counters, "date", original, masked)
+
+
+_FULL_DATE_RE = re.compile(r"(?<![\d.])\d{1,2}\.\d{1,2}\.\d{4}(?!\d)")
+
+
+def _dates_in_masks(entries: Dict) -> Set[str]:
+    """Усі повні дати, що стоять у масках категорії «date»: і окремих дат, і
+    діапазонів («23.02 по 03.03.2024»)."""
+    found: Set[str] = set()
+    for info in entries.values():
+        if isinstance(info, dict):
+            found.update(_FULL_DATE_RE.findall(str(info.get("masked_as", ""))))
+    return found
+
+
+def _range_end_mask(entries: Dict, end: str) -> Optional[str]:
+    """Маска дати *end*, якою вона вже стоїть у кінці діапазону: окремо ця
+    дата має ту саму маску."""
+    for original, info in entries.items():
+        if isinstance(info, dict) and original != end and str(original).endswith(end):
+            masks = _FULL_DATE_RE.findall(str(info.get("masked_as", "")))
+            if masks and _FULL_DATE_RE.findall(str(original))[-1:] == [end]:
+                return str(masks[-1])
+    return None
+
+
+def _date_mask(original: str, masking_dict: Dict) -> Optional[str]:
+    """Маска дати ДД.ММ.РРРР (наявна в mapping або нова) без запису входження;
+    None — це не дата."""
+    entries = masking_dict["mappings"]["date"]
+    if original in entries:
+        return str(entries[original]["masked_as"])
+    in_range = _range_end_mask(entries, original)
+    if in_range is not None:
+        return in_range
     else:
         try:
             match = re.match(r'(\d{1,2})\.(\d{1,2})\.(\d{4})$', original)
-            if not match: return original
+            if not match: return None
             # «1.1.2025» → маска теж без провідних нулів
             day_fmt = '%d' if len(match.group(1)) == 1 else '%02d'
             month_fmt = '%d' if len(match.group(2)) == 1 else '%02d'
 
             day, month, year = int(match.group(1)), int(match.group(2)), int(match.group(3))
-            if not is_valid_date(day, month, year): return original
+            if not is_valid_date(day, month, year): return None
 
             # Створюємо об'єкт дати та зміщуємо на +-30 днів
             date_obj = datetime(year, month, day)
@@ -275,7 +312,7 @@ def mask_date(original: str, masking_dict: Dict, instance_counters: Dict) -> str
             # І з маскою іншої дати (з 3.2.3): дві дати з однією маскою
             # розрізняв лише номер входження, і після перестановки рядків
             # замаскованого тексту unmask міняв їх місцями
-            taken = _masks_in_use(masking_dict, "date")
+            taken = _dates_in_masks(entries)
             for attempt in range(1, 11):
                 probe = f"{day_fmt % new_date.day}.{month_fmt % new_date.month}.{new_date.year:04d}"
                 if not _surname.document_contains(probe) and probe not in taken:
@@ -300,8 +337,52 @@ def mask_date(original: str, masking_dict: Dict, instance_counters: Dict) -> str
                 # Оригінал — лише з logging.log_sensitive_data: true
                 shown = f"'{original}'" if _cfg.LOG_SENSITIVE_DATA else f"of {len(original)} characters"
                 print(f"Warning: error parsing a date {shown}: {type(e).__name__}")
-            return original
+            return None
+    return masked
 
+
+def mask_date_range(original: str, start: str, joint: str, end: str, masking_dict: Dict,
+                    instance_counters: Dict) -> str:
+    """«01.03 по 10.03.2024», «01-10.03.2024»: початок діапазону без року.
+    До 3.2.4 маскувався лише кінець: початок лишався відкритим і точним, а
+    після зсуву кінця діапазон міг стати перевернутим. Діапазон — один запис
+    mapping; початок зсувається на стільки ж днів, що й кінець (маска кінця —
+    та сама, що й у цієї дати окремо)."""
+    if original in masking_dict["mappings"]["date"]:
+        masked = str(masking_dict["mappings"]["date"][original]["masked_as"])
+    else:
+        end_mask = _date_mask(end, masking_dict)
+        if end_mask is None or end_mask == end:
+            return original
+        try:
+            end_date = datetime.strptime(end, "%d.%m.%Y")
+            delta = datetime.strptime(end_mask, "%d.%m.%Y") - end_date
+            pieces = start.split(".")
+            if len(pieces) == 3:
+                start_date = datetime(int(pieces[2]), int(pieces[1]), int(pieces[0]))
+            else:
+                month = int(pieces[1]) if len(pieces) == 2 else end_date.month
+                start_date = datetime(end_date.year, month, int(pieces[0]))
+                if start_date > end_date:
+                    # «з 25.12 по 05.01.2025» — початок у попередньому році; «з
+                    # 25 по 05.01.2025» — у попередньому місяці
+                    start_date = (datetime(end_date.year - 1, month, int(pieces[0])) if len(pieces) == 2
+                                  else (start_date.replace(day=1) - timedelta(days=1)).replace(day=int(pieces[0])))
+            # Початок лише з дня після зсуву може опинитись у попередньому
+            # місяці («з 01 по 10.03.2024» → «з 23 по 03.03.2024»): день,
+            # більший за день кінця, так і читається
+            shifted = start_date + delta
+        except (ValueError, OverflowError):
+            return original
+        formats = ["%d" if len(piece) == 1 else "%02d" for piece in pieces[:2]]
+        new_start = formats[0] % shifted.day
+        if len(pieces) >= 2:
+            new_start += "." + formats[1] % shifted.month
+        if len(pieces) == 3:
+            new_start += f".{shifted.year:04d}"
+        masked = new_start + joint + end_mask
+        if masked == original or _surname.document_contains(masked):
+            return original
     return add_to_mapping(masking_dict, instance_counters, "date", original, masked)
 
 
@@ -318,6 +399,15 @@ def mask_date_text(original: str, masking_dict: Dict, instance_counters: Dict) -
         return original
 
     day, month_name, year = match.group(1), match.group(2), match.group(3)
+    key = f"{day} {month_name} {year}".lower()
+    masked_key = add_to_mapping(masking_dict, instance_counters, "date_text", key,
+                                _date_text_mask(day, month_name, year, masking_dict))
+    return _date_text_as_written(original, day, month_name, year, masked_key)
+
+
+def _date_text_mask(day: str, month_name: str, year: str, masking_dict: Dict) -> str:
+    """Маска текстової дати («день місяць рік», наявна в mapping або нова)
+    без запису входження."""
     original_key = f"{day} {month_name} {year}"
     key = original_key.lower()
 
@@ -357,10 +447,11 @@ def mask_date_text(original: str, masking_dict: Dict, instance_counters: Dict) -
             new_month = random.choice(available_months)
             new_year = str(int(year) + random.choice([-1, 0, 1]))
             masked_key = f"{new_day} {new_month} {new_year}"
+    return str(masked_key)
 
-    masked_key = add_to_mapping(masking_dict, instance_counters,
-                                "date_text", key, masked_key)
 
+def _date_text_as_written(original: str, day: str, month_name: str, year: str, masked_key: str) -> str:
+    """*original* («"06" жовтня 2025 року») з днем, місяцем і роком маски."""
     parts = masked_key.split()
     if len(parts) < 3:
         return original
@@ -370,6 +461,38 @@ def mask_date_text(original: str, masking_dict: Dict, instance_counters: Dict) -
     new_month_text = _apply_original_case(month_name, parts[1])
     return original.replace(day, parts[0], 1).replace(
         month_name, new_month_text, 1).replace(year, parts[2], 1)
+
+
+def mask_date_text_range(original: str, start: str, joint: str, end: str, masking_dict: Dict,
+                         instance_counters: Dict) -> str:
+    """«5 по 15 березня 2024 року», «5–15 березня 2024»: день початку
+    діапазону перед текстовою датою (до 3.2.4 лишався відкритим). Один запис
+    mapping у категорії «date»: маска — початок, зсунутий разом із кінцем, і
+    маска кінця, якою її має ця дата окремо."""
+    if original in masking_dict["mappings"]["date"]:
+        masked = str(masking_dict["mappings"]["date"][original]["masked_as"])
+    else:
+        match = _cfg.DATE_TEXT_PATTERN.search(end)
+        if not match:
+            return original
+        day, month_name, year = match.group(1), match.group(2), match.group(3)
+        # Регістр місяця відновлюється разом з усім записом: лише малими чи капсом
+        if not (month_name.islower() or month_name.isupper()):
+            return original
+        masked_key = _date_text_mask(day, month_name, year, masking_dict)
+        new_day = masked_key.split()[0]
+        if not new_day.isdigit():
+            return original
+        new_start = max(1, int(new_day) - max(1, int(day) - int(start)))
+        masked_end = _date_text_as_written(end, day, month_name, year, masked_key)
+        # Два різні діапазони не мають дістати одну маску: день початку — найближчий вільний
+        taken = _masks_in_use(masking_dict, "date")
+        candidates = sorted(range(1, 29), key=lambda d: (abs(d - new_start), d))
+        masked = next((text for text in (str(d).zfill(len(start)) + joint + masked_end for d in candidates)
+                       if text not in taken), original)
+        if masked == original or _surname.document_contains(masked):
+            return original
+    return add_to_mapping(masking_dict, instance_counters, "date", original, masked)
 
 
 # Аліас для зворотної сумісності (історично було дві копії функції)

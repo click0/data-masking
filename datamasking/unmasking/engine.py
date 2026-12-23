@@ -286,6 +286,38 @@ def _counts_any_case(masking_map: Dict) -> bool:
     return version is not None and (int(version.group(1)), int(version.group(2))) >= (3, 2)
 
 
+# Місце номера наказу: одразу після «№» або далі в переліку («№ 12, 13 та 14»)
+_NUMBER_SIGN_CONTEXT_RE = re.compile(
+    r"№\s*(?:\d+(?:[/-]\d+)*(?:\s*,\s*|\s+(?:та|і|й)\s+))*$", re.IGNORECASE)
+
+
+def _added_bare_numbers(text: str, matches: List["re.Match[str]"], mappings: Dict) -> Set[int]:
+    """Позиції входжень маски номера наказу, які масками не є.
+
+    Маска номера — саме число («№ 2» → «№ 1»), і шукається вона за
+    значенням. Якщо до замаскованого тексту додали нумерацію рядків («1.»,
+    «2.») чи будь-яке інше число, воно збігається з маскою: до 3.2.4 unmask
+    відновлював «1.» як номер наказу. Номер наказу завжди стоїть після «№»
+    (або далі в переліку номерів), тож коли в тексті є входження маски і на
+    такому місці, і деінде — масками є лише перші. У неправленому тексті
+    «деінде» не буває: маска не збігається з числами документа."""
+    bare = {str(info["masked_as"]) for info in mappings.get("order_number", {}).values()
+            if isinstance(info, dict) and str(info.get("masked_as", "")).isdigit()}
+    if not bare:
+        return set()
+    for category, entries in mappings.items():
+        if category != "order_number":
+            bare -= {str(info.get("masked_as")) for info in entries.values() if isinstance(info, dict)}
+    placed: Dict[str, List[int]] = {}
+    elsewhere: Dict[str, List[int]] = {}
+    for m in matches:
+        mask = m.group(0)
+        if mask in bare:
+            in_place = _NUMBER_SIGN_CONTEXT_RE.search(text, max(0, m.start() - 120), m.start()) is not None
+            (placed if in_place else elsewhere).setdefault(mask, []).append(m.start())
+    return {pos for mask, positions in elsewhere.items() if mask in placed for pos in positions}
+
+
 def unmask_other_data(masked_text: str, masking_map: Dict) -> Tuple[str, Dict]:
     """
     Відновлення інших типів даних (окрім звань).
@@ -440,10 +472,15 @@ def unmask_other_data(masked_text: str, masking_map: Dict) -> Tuple[str, Dict]:
         )
         return _unmask_other_data_slow(restored_text, instance_map, case_insensitive)
 
+    matches = list(big_re.finditer(restored_text))
+    not_masks = _added_bare_numbers(restored_text, matches, mappings_copy)
+
     seen: Dict[str, int] = {}   # маска (точна або lower) -> скільки входжень уже зустріли
     segments: List[str] = []
     prev_end = 0
-    for m in big_re.finditer(restored_text):
+    for m in matches:
+        if m.start() in not_masks:
+            continue
         matched = m.group(0)
         key = matched.lower()
         inst, counter_key = _lookup(matched, key)

@@ -21,10 +21,13 @@ from datamasking.masking import surname as _surname
 from datamasking.masking import custom as _custom
 from datamasking.masking.context import (
     analyze_number_sign_context, analyze_br_keyword, assign_pib_roles,
-    is_name_patronymic_pair, is_patronymic_word, looks_like_pib_line, parse_hybrid_line, WORD_SEPARATOR_RE,
+    is_name_patronymic_pair, is_patronymic_word, looks_like_pib_line, parse_hybrid_line, surname_in_another_case,
+    WORD_SEPARATOR_RE,
 )
 from datamasking.masking.declension import analyze_name, analyze_patronymic
-from datamasking.masking.helpers import get_deterministic_seed, add_to_mapping, clean_word, strip_word
+from datamasking.masking.helpers import (
+    get_deterministic_seed, add_to_mapping, clean_word, ends_clause, strip_word,
+)
 from datamasking.masking.language import (
     is_apostrophe_name, is_likely_surname_by_case, detect_gender_by_patronymic, looks_like_name,
 )
@@ -35,7 +38,7 @@ from datamasking.masking.mask_personal import (
 from datamasking.masking.mask_military import (
     mask_military_unit, mask_order_number, mask_order_number_with_letters,
     mask_br_number, mask_br_number_slash, mask_br_number_complex,
-    mask_brigade_number, mask_date, _mask_date_text,
+    mask_brigade_number, mask_date, _mask_date_text, mask_date_range, mask_date_text_range,
     mask_rank_preserve_case, is_valid_date, get_rank_info,
 )
 from datamasking.masking.context import extract_base_rank, fold_rank_homoglyphs
@@ -574,9 +577,6 @@ def _rank_tail_words() -> frozenset:
 # Початок рядка: два слова, за ними, можливо, третє — з тим, що між ними
 _LINE_START_RE = re.compile(r"\s*([^\s|]+)([\s|]+)([^\s|]+)(?:([\s|]+)([^\s|:]+)(:?))?")
 _SAME_FORM_CASES = {"accusative": "genitive", "dative_ovi": "dative"}
-_INSTRUMENTAL_SURNAME_ENDINGS = ("ом", "ем", "єм", "им", "їм", "ою", "ею", "єю")
-_INDECLINABLE_SURNAME_ENDINGS = ("их", "іх", "ых", "ово", "аго")
-_CONSONANTS = "бвгґджзйклмнпрстфхцчшщь"
 
 
 def _rank_case_before_last_word(words: List[str]) -> Optional[str]:
@@ -589,6 +589,29 @@ def _rank_case_before_last_word(words: List[str]) -> Optional[str]:
         if case:
             return str(case)
     return None
+
+
+def _two_word_name_fits(surname: str, name: str, rank: Optional[str]) -> bool:
+    """«Прізвище Ім'я» без по батькові, розірване переносом рядка, — одна
+    особа: ім'я відоме, і хоч одне його прочитання (рід, відмінок) не
+    суперечить ні формі прізвища, ні відмінку звання перед ним («сержант
+    Петренко», далі «Марії вручили» — різні особи)."""
+    clean = strip_word(name, leading_punct=True)
+    if len(clean) < 3 or not clean[:1].isupper():
+        return False
+    readings = [form for form in (analyze_name(clean, gender) for gender in ("male", "female")) if form.known]
+    if not readings:
+        return False
+    rank_case = str(get_rank_info(" ".join(rank.split()))[1] or "") if rank else ""
+    rank_case = _SAME_FORM_CASES.get(rank_case, rank_case)
+    last = strip_word(surname, leading_punct=True)
+    for form in readings:
+        case = _SAME_FORM_CASES.get(form.case, form.case)
+        if rank_case and rank_case != "vocative" and case != "vocative" and rank_case != case:
+            continue
+        if not surname_in_another_case(last, form.case, form.gender):
+            return True
+    return False
 
 
 def _next_line_has_its_own_name(prev: str, nxt: str) -> bool:
@@ -629,18 +652,8 @@ def _next_line_has_its_own_name(prev: str, nxt: str) -> bool:
         rank_case = _rank_case_before_last_word(words)
         if rank_case and rank_case != "vocative" and _SAME_FORM_CASES.get(rank_case, rank_case) != case:
             return True
-        low = last.lower()
-        # Капсом прізвище часто пишуть у називному за будь-якого відмінка
-        # імені; «Черних», «Дурново» не відмінюються
-        if not last.isupper() and case != "nominative" and not low.endswith(_INDECLINABLE_SURNAME_ENDINGS):
-            if form.gender == "male":
-                if case == "instrumental":
-                    if not low.endswith(_INSTRUMENTAL_SURNAME_ENDINGS):
-                        return True
-                elif low[-1:] in _CONSONANTS or low.endswith("ко"):
-                    return True
-            elif form.gender == "female" and low[-1:] in "ая":
-                return True
+        if surname_in_another_case(last, form.case, form.gender):
+            return True
     if third is None or colon:
         return False
     third = strip_word(third, leading_punct=True)
@@ -683,8 +696,29 @@ def _pib_crosses_break(prev: str, nxt: str) -> bool:
             # що ним не є («Мельнику Юрію<новий рядок>Мельнику Юрію»), — це
             # наступна особа: до 3.2.3 рядки склеювались, друге прізвище
             # маскувалось як по батькові, а ім'я за ним лишалось відкритим
-            _surname_part, name_part, patronymic_part, _order = assign_pib_roles(pib.split())
-            return bool(patronymic_part) and is_patronymic_word(patronymic_part, name_part)
+            words = pib.split()
+            surname_part, name_part, patronymic_part, _order = assign_pib_roles(words)
+            if patronymic_part:
+                return is_patronymic_word(patronymic_part, name_part)
+            # «сержанта Петренка<новий рядок>Івана», «Коваль<новий рядок>
+            # Тетяна»: прізвище з відомим іменем без по батькові. До 3.2.4
+            # через перенос склеювалось лише ПІБ із по батькові, і ім'я (а без
+            # звання — і прізвище) лишалось відкритим
+            if len(words) != 2 or surname_part is None:
+                return False
+            # Слово ПІБ упритул перед парою чи після неї — це вже інший запис:
+            # «Руденко Ірина<новий рядок>РУДЕНКО Ірина» — два рядки списку, а
+            # не «Ірина РУДЕНКО» через перенос
+            before = fragment[:span[0]].split()[-1:] if rank_span is None else []
+            after = fragment[span[1]:].split()[:1]
+            for neighbour in before + after:
+                # … і слово, приклеєне до числа («12Руденко»)
+                word = re.sub(r"^.*[\d.)№]", "", neighbour)
+                if word[:1].isupper() and not ends_clause(neighbour) and looks_like_name(word):
+                    return False
+            if after and re.match(r"[А-ЯІЇЄҐ]\.", after[0]):
+                return False
+            return _two_word_name_fits(surname_part, name_part, rank if rank_span is not None else None)
         if rank_span is not None and rank_span[1] <= boundary < span[0]:
             return True
         start = rank_span[0] if rank_span is not None else span[0]
@@ -789,6 +823,40 @@ def _mask_quoted_ranks(text: str, masking_dict: Dict, instance_counters: Dict) -
         segments.append(text[prev_end:])
         text = ''.join(segments)
     return text
+
+
+# Початок діапазону перед датою: «з 01.03 по », «з 5 до », «01.03-», «5–»,
+# «з «5» по ». Після прийменника — «по» / «до»; тире — лише впритул до чисел
+# чи через один пробіл («п. 3.2 до 10.03.2024» — не діапазон: немає «з»)
+_RANGE_START_RE = re.compile(
+    r"(?:(?<![\w'’ʼ])(?:з|із|від)\s+[\"«„“'‘]?(?P<a>\d{1,2}(?:\.\d{1,2})?)(?P<ja>[\"»”“'’]?\s+(?:по|до)\s+)"
+    r"|(?<![\w.,/№-])(?P<b>\d{1,2}(?:\.\d{1,2})?)(?P<jb> ?[-–—] ?))$", re.IGNORECASE)
+# Друга дата діапазону одразу після першої: «01.03.2024 по 10.03.2024», «01.03.2024–10.03.2024»
+_RANGE_END_RE = re.compile(r"(\s+(?:по|до)\s+| ?[-–—] ?)(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)", re.IGNORECASE)
+_NUMBER_SIGN_BEFORE_RE = re.compile(r"№\s*$")
+
+
+def _range_start(text: str, pos: int, day: int, month: int, numeric: bool) -> Optional[Tuple[int, str, str]]:
+    """(позиція, початок, сполучник) діапазону, що закінчується датою на
+    позиції *pos* (її день і місяць — *day*, *month*): «01.03» чи «5» перед
+    «по 10.03.2024», «–15 березня 2024». Після «№» це номер («№ 5-10.03.2024»);
+    «12-10.03.2024» без «з» — теж не діапазон: день початку не раніше за кінець."""
+    m = _RANGE_START_RE.search(text, max(0, pos - 28), pos)
+    if m is None:
+        return None
+    key = "a" if m.group("a") else "b"
+    start, joint = m.group(key), m.group("j" + key)
+    if _NUMBER_SIGN_BEFORE_RE.search(text, max(0, m.start(key) - 4), m.start(key)):
+        return None
+    pieces = [int(piece) for piece in start.split(".")]
+    if len(pieces) == 2:
+        if not numeric or not (1 <= pieces[0] <= 31 and 1 <= pieces[1] <= 12):
+            return None
+        if pieces[1] == month and pieces[0] >= day:
+            return None
+    elif not 1 <= pieces[0] <= 31 or (pieces[0] >= day and not (numeric and key == "a")):
+        return None
+    return m.start(key), start, joint
 
 
 # Наступний номер переліку після «№ 12»: «, 13», « та 14»; далі — кінець
@@ -971,6 +1039,180 @@ def _locate_from(line: str, phrase: str, pos: int) -> Optional[Tuple[int, int, L
         return None
     m = _phrase_re(phrase).search(line, pos)
     return (m.start(), m.end(), list(m.groups())) if m else None
+
+
+# ---- Поля з міткою («Прізвище: Петренко», «Ім'я<таб>Іван», «Звання | сержант») ----
+# Між міткою і значенням — знак (двокрапка, «=», тире, риска таблиці, дефіс
+# між пробілами) або самі пробіли («на прізвище Петренко»)
+_FIELD_SPACE = "[ \t\u00a0]"
+_FIELD_SIGN = (_FIELD_SPACE + r"*(?:[:=|—–]|(?<=" + _FIELD_SPACE + r")-(?=" + _FIELD_SPACE + r"))" + _FIELD_SPACE + "*")
+_FIELD_WORD_PART = r"(?:['’ʼ][а-яіїєґ]+)*"
+_FIELD_WORD = (r"(?-i:[А-ЯІЇЄҐ][а-яіїєґ]*" + _FIELD_WORD_PART + r"(?:-[А-ЯІЇЄҐ][а-яіїєґ]*" + _FIELD_WORD_PART + r")?"
+               r"|[А-ЯІЇЄҐ]{2,}(?:['’ʼ][А-ЯІЇЄҐ]+)*(?:-[А-ЯІЇЄҐ]{2,}(?:['’ʼ][А-ЯІЇЄҐ]+)*)?)")
+_LABELLED_FIELD_RE = re.compile(
+    r"(?<![\w'’ʼ-])(?:(?P<surname>прізвище)|(?P<name>ім['’ʼ`]?я)|(?P<patronymic>по[ \t\u00a0-]батькові))"
+    r"(?:" + _FIELD_SIGN + "|" + _FIELD_SPACE + r"+)"
+    r"(?P<value>" + _FIELD_WORD + r")(?![\w'’ʼ])(?!-[^\W\d_])", re.IGNORECASE)
+# Після мітки особи («Виконавець: Коваль», «Склав — Петренко») одне слово з
+# великої — прізвище. Лише після знака: «командир Петренко» без знака — проза
+_PERSON_LABEL_RE = re.compile(
+    r"(?<![\w'’ʼ-])(?:виконавець|виконав(?:ла)?|склав|склала|перевірив|перевірила|затвердив|затвердила|погодив|погодила"
+    r"|підготував|підготувала|підписав|підписала|доповідач|керівник|командир|начальник|голова|секретар"
+    r"|відповідальний|відповідальна|заявник)" + _FIELD_SIGN
+    + r"(?P<value>" + _FIELD_WORD + r")(?![\w'’ʼ])(?!-[^\W\d_])", re.IGNORECASE)
+# Звання — лише після знака: у «звання рядового і сержантського складу»
+# слово після «звання» не є званням особи
+_RANK_LABEL_RE = re.compile(
+    r"(?<![\w'’ʼ-])(?:(?:військове|спеціальне)" + _FIELD_SPACE + r"+|в/)?звання(?:" + _FIELD_SIGN
+    + r"|[ \u00a0]*\t" + _FIELD_SPACE + "*)", re.IGNORECASE)
+_NEXT_WORD_RE = re.compile(r"[ \t\u00a0|]*([^\s|,;()]+)")
+# Частини слів, без яких у рядку немає жодної мітки (нижній регістр)
+_LABEL_KEYS = ("прізвищ", "батькові", "звання", "викона", "склав", "склала", "перевіри", "затверди", "погоди",
+               "підготува", "підписа", "доповідач", "керівник", "командир", "начальник", "голова", "секретар",
+               "відповідальн", "заявник", "ім'я", "ім’я", "імʼя", "ім`я", "імя")
+
+
+def _own_word_follows(line: str, pos: int, value: str = "") -> bool:
+    """За значенням поля стоїть ще одне слово ПІБ чи ініціал («Прізвище:
+    Петренко Іван Петрович», «…Петренко І.П.») — тоді це не поле з одного
+    слова, і його маскує загальний розбір. Наступна мітка («…Петренко
+    Ім'я: Іван», «…Петренко Посада: командир») — не слово ПІБ; слово з
+    двокрапкою після відомого імені («Відповідальний: Федір ЛУК'ЯНЕНКО:») —
+    прізвище."""
+    m = _NEXT_WORD_RE.match(line, pos)
+    if m is None or line[pos:m.start(1)].strip(" \t\u00a0|"):
+        return False
+    word = m.group(1)
+    if not word[:1].isupper():
+        return False
+    if word.endswith(":") and not (value and analyze_name(value).known):
+        return False
+    if re.match(r"[А-ЯІЇЄҐ]\.", word):
+        return True
+    return looks_like_name(word.rstrip(".:!?"))
+
+
+def _patronymic_field(value: str, masking_dict: Dict, instance_counters: Dict) -> Callable[[], str]:
+    gender = analyze_patronymic(value).gender
+    return functools.partial(mask_patronymic, value, gender if gender != 'unknown' else 'male',
+                             masking_dict, instance_counters)
+
+
+# Ключ JSON (без пробілів, «_», «-», крапок і апострофів, малими) -> роль значення
+_JSON_KEY_ROLES = {
+    "прізвище": "surname", "surname": "surname", "lastname": "surname", "familyname": "surname",
+    "імя": "name", "firstname": "name", "givenname": "name", "forename": "name", "name": "known_name",
+    "побатькові": "patronymic", "patronymic": "patronymic", "middlename": "patronymic", "fathername": "patronymic",
+    "звання": "rank", "військовезвання": "rank", "rank": "rank", "militaryrank": "rank",
+}
+# Значення полів JSON-документа, що маскується: рядок -> роль (див. mask_json_recursive)
+_field_hints: Dict[str, str] = {}
+
+
+def _json_field_hints(data: Any) -> Dict[str, str]:
+    """Значення з одного слова (звання — з кількох) під ключем-роллю:
+    {"surname": "Петренко", "name": "Іван", "rank": "старший сержант"}. Ключі
+    в текст не входять, тож до 3.2.4 такі значення лишались відкритими."""
+    hints: Dict[str, str] = {}
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                role = _JSON_KEY_ROLES.get(re.sub(r"[\s_.'’ʼ`-]+", "", str(key).lower()))
+                if role and isinstance(value, str) and value.strip() and "\n" not in value.strip():
+                    hints.setdefault(value.strip(), role)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(data)
+    return hints
+
+
+def _hinted_field(line: str, masking_dict: Dict,
+                  instance_counters: Dict) -> List[Tuple[int, int, str, Callable[[], str]]]:
+    """Рядок, що цілком є значенням поля JSON з відомою роллю."""
+    value = line.strip()
+    role = _field_hints.get(value)
+    if not role:
+        return []
+    start = line.index(value)
+    span = (start, start + len(value))
+    if role == "rank":
+        if _cfg.MASK_RANKS and " ".join(value.split(" ")) == value \
+                and fold_rank_homoglyphs(value.lower()) in _rank_form_sets()[0]:
+            return [(span[0], span[1], "RANK", functools.partial(
+                _mask_rank_in_line, value, [" "] * value.count(" "), masking_dict, instance_counters))]
+        return []
+    if _cfg.STRICT_PIB_FORMAT or not re.fullmatch(_FIELD_WORD, value) or not looks_like_name(value):
+        return []
+    if role == "surname" and _cfg.MASK_SURNAMES:
+        masks = {str(info["masked_as"]).lower() for info in masking_dict["mappings"].get("surname", {}).values()
+                 if isinstance(info, dict) and "masked_as" in info}
+        if value.lower() not in masks:
+            return [(span[0], span[1], "PIB", functools.partial(mask_surname, value, masking_dict, instance_counters))]
+    elif role in ("name", "known_name") and _cfg.MASK_NAMES and not is_patronymic_word(value):
+        if role == "name" or analyze_name(value).known:
+            return [(span[0], span[1], "PIB", functools.partial(mask_name, value, masking_dict, instance_counters))]
+    elif role == "patronymic" and _cfg.MASK_PATRONYMICS and is_patronymic_word(value):
+        return [(span[0], span[1], "PIB", _patronymic_field(value, masking_dict, instance_counters))]
+    return []
+
+
+def _labelled_fields(line: str, masking_dict: Dict,
+                     instance_counters: Dict) -> List[Tuple[int, int, str, Callable[[], str]]]:
+    """Значення з одного слова після мітки ролі: (початок, кінець, вид
+    плейсхолдера, відкладене маскування). До 3.2.4 «Прізвище: Петренко»,
+    «Ім'я: Іван», «По батькові: Петрович», «Звання: сержант» лишались
+    відкритими: розбір рядка шукає ПІБ із двох слів або слово після звання,
+    а звання маскує лише поруч із ПІБ."""
+    if _field_hints:
+        hinted = _hinted_field(line, masking_dict, instance_counters)
+        if hinted:
+            return hinted
+    found: List[Tuple[int, int, str, Callable[[], str]]] = []
+    low = line.lower()
+    # Більшість рядків міток не має: решта перевірок — лише для тих, де вони можуть бути
+    if not any(key in low for key in _LABEL_KEYS):
+        return found
+    if not _cfg.STRICT_PIB_FORMAT:
+        surname_masks = {str(info["masked_as"]).lower() for info in masking_dict["mappings"].get("surname", {}).values()
+                         if isinstance(info, dict) and "masked_as" in info}
+        for m in _LABELLED_FIELD_RE.finditer(line):
+            value, span = m.group("value"), m.span("value")
+            if "___" in value or not looks_like_name(value) or _own_word_follows(line, span[1], value):
+                continue
+            if m.group("surname"):
+                if _cfg.MASK_SURNAMES and value.lower() not in surname_masks:
+                    found.append((span[0], span[1], "PIB",
+                                  functools.partial(mask_surname, value, masking_dict, instance_counters)))
+            elif m.group("name"):
+                if _cfg.MASK_NAMES and not is_patronymic_word(value):
+                    found.append((span[0], span[1], "PIB",
+                                  functools.partial(mask_name, value, masking_dict, instance_counters)))
+            elif _cfg.MASK_PATRONYMICS and is_patronymic_word(value):
+                found.append((span[0], span[1], "PIB", _patronymic_field(value, masking_dict, instance_counters)))
+        if _cfg.MASK_SURNAMES:
+            for m in _PERSON_LABEL_RE.finditer(line):
+                value, span = m.group("value"), m.span("value")
+                if ("___" not in value and looks_like_name(value) and value.lower() not in surname_masks
+                        and not _own_word_follows(line, span[1], value)):
+                    found.append((span[0], span[1], "PIB",
+                                  functools.partial(mask_surname, value, masking_dict, instance_counters)))
+    if _cfg.MASK_RANKS:
+        forms = _rank_form_sets()[0]
+        for m in _RANK_LABEL_RE.finditer(line):
+            words = line[m.end():m.end() + 80].split(" ")[:4]
+            for size in range(len(words), 0, -1):
+                rank = " ".join(words[:size]).rstrip(".,;:!?)")
+                if rank and fold_rank_homoglyphs(rank.lower()) in forms:
+                    end = m.end() + len(rank)
+                    if not _own_word_follows(line, end):
+                        found.append((m.end(), end, "RANK", functools.partial(
+                            _mask_rank_in_line, rank, [" "] * (size - 1), masking_dict, instance_counters)))
+                    break
+    return found
 
 
 def _mask_rank_in_line(rank: str, separators: List[str], masking_dict: Dict,
@@ -1353,6 +1595,27 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
             if _legal_act_date(match.start()):
                 continue
             if is_valid_date(int(match.group(1)), int(match.group(2)), int(match.group(3))):
+                start = _range_start(text, match.start(), int(match.group(1)), int(match.group(2)), True)
+                if start and not (_inside_skip(start[0], match.end()) or _overlaps_mask(start[0], match.end())):
+                    _add_mask({'type': 'date_range', 'full_text': text[start[0]:match.end()],
+                               'number_part': match.group(0), 'range': (start[1], start[2]),
+                               'start': start[0], 'end': match.end()})
+                    continue
+                # «з 01.03.2024 по 10.03.2024»: дві повні дати — теж діапазон.
+                # До 3.2.4 кожна зсувалась окремо, і діапазон міг стати
+                # перевернутим («з 19.03.2024 по 03.03.2024»)
+                second = _RANGE_END_RE.match(text, match.end())
+                if (second and is_valid_date(int(second.group(2)), int(second.group(3)), int(second.group(4)))
+                        and (int(match.group(3)), int(match.group(2)), int(match.group(1)))
+                        < (int(second.group(4)), int(second.group(3)), int(second.group(2)))
+                        and not _legal_act_date(second.start(2))
+                        and not (_inside_skip(match.start(), second.end())
+                                 or _overlaps_mask(match.start(), second.end()))):
+                    _add_mask({'type': 'date_range', 'full_text': text[match.start():second.end()],
+                               'number_part': text[second.start(2):second.end()],
+                               'range': (match.group(0), second.group(1)),
+                               'start': match.start(), 'end': second.end()})
+                    continue
                 skip = _inside_skip(match.start(), match.end()) or _overlaps_mask(match.start(), match.end())
                 if not skip: _add_mask({'type': 'date', 'full_text': match.group(0), 'number_part': match.group(0), 'start': match.start(), 'end': match.end()})
 
@@ -1364,6 +1627,14 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
             masking_dict["mappings"]["date_text"] = {}
         for match in _cfg.DATE_TEXT_PATTERN.finditer(text):
             if _legal_act_date(match.start()):
+                continue
+            month = match.group(2)
+            start = (_range_start(text, match.start(), int(match.group(1)), 0, False)
+                     if _cfg.MASK_DATES and (month.islower() or month.isupper()) else None)
+            if start and not (_inside_skip(start[0], match.end()) or _overlaps_mask(start[0], match.end())):
+                _add_mask({'type': 'date_text_range', 'full_text': text[start[0]:match.end()],
+                           'number_part': match.group(0), 'range': (start[1], start[2]),
+                           'start': start[0], 'end': match.end()})
                 continue
             skip = _inside_skip(match.start(), match.end()) or _overlaps_mask(match.start(), match.end())
             if not skip:
@@ -1430,6 +1701,19 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
             replacement = mask_date(item['full_text'], masking_dict, instance_counters)
         elif item['type'] == 'date_text':
             replacement = _mask_date_text(item['full_text'], masking_dict, instance_counters)
+        elif item['type'] == 'date_range':
+            replacement = mask_date_range(item['full_text'], item['range'][0], item['range'][1], item['number_part'],
+                                          masking_dict, instance_counters)
+            if replacement == item['full_text']:
+                # Діапазон не склався — маскується лише його кінець, як раніше
+                replacement = (item['full_text'][:len(item['full_text']) - len(item['number_part'])]
+                               + mask_date(item['number_part'], masking_dict, instance_counters))
+        elif item['type'] == 'date_text_range':
+            replacement = mask_date_text_range(item['full_text'], item['range'][0], item['range'][1],
+                                               item['number_part'], masking_dict, instance_counters)
+            if replacement == item['full_text']:
+                replacement = (item['full_text'][:len(item['full_text']) - len(item['number_part'])]
+                               + _mask_date_text(item['number_part'], masking_dict, instance_counters))
         elif item['type'] == 'custom':
             replacement = _custom.mask_custom(item['full_text'], masking_dict, instance_counters, text)
             if replacement and replacement != item['full_text']:
@@ -1463,7 +1747,8 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
     lines, line_breaks = parts[0::2], parts[1::2]
     masked_lines = []
     for line in lines:
-        if not looks_like_pib_line(line):
+        labelled = _labelled_fields(line, masking_dict, instance_counters)
+        if not labelled and not looks_like_pib_line(line):
             masked_lines.append(line)
             continue
 
@@ -1487,6 +1772,13 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
 
         def _replace_span(line: str, span: Tuple[int, int, List[str]], token: str) -> str:
             return line[:span[0]] + token + line[span[1]:]
+
+        # Поля з міткою — першими (з кінця рядка, щоб позиції не зсувались):
+        # далі розбір бачить на їхньому місці плейсхолдери
+        for start, end, kind, deferred in sorted(labelled, reverse=True):
+            current_line_for_parsing = _replace_span(current_line_for_parsing, (start, end, []), _hold(kind, deferred))
+        if labelled and not looks_like_pib_line(current_line_for_parsing):
+            iteration = 500
 
         # Без жорсткого ліміту ПІБ на рядок (до 3.1.7 — 10: у списку з 12
         # осіб останні дві лишались відкритими); кожна ітерація або замінює
@@ -1637,6 +1929,8 @@ def mask_json_recursive(data: Any, masking_dict: Dict, instance_counters: Dict) 
     # Словник усього JSON-документа (не окремого рядка) — щоб маска прізвища
     # не збіглась зі словом з іншого поля
     _surname.enter_document(json.dumps(data, ensure_ascii=False) if isinstance(data, (dict, list)) else str(data))
+    global _field_hints
+    saved_hints, _field_hints = _field_hints, _json_field_hints(data)
     try:
         # Усі рядки — одним текстом (див. datamasking/_jsontext.py): так
         # unmask рахує входження масок так само, а маска не збігається з
@@ -1655,6 +1949,7 @@ def mask_json_recursive(data: Any, masking_dict: Dict, instance_counters: Dict) 
             instance_counters.update(saved[1])
         return _mask_json_recursive_impl(data, masking_dict, instance_counters)
     finally:
+        _field_hints = saved_hints
         _surname.exit_document()
 
 

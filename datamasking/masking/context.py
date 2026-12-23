@@ -79,6 +79,107 @@ def has_name_patronymic_pair(words: List[str]) -> bool:
     return False
 
 
+_SAME_FORM_CASES = {"accusative": "genitive", "dative_ovi": "dative"}
+_INSTRUMENTAL_SURNAME_ENDINGS = ("ом", "ем", "єм", "им", "їм", "ою", "ею", "єю")
+_INDECLINABLE_SURNAME_ENDINGS = ("их", "іх", "ых", "ово", "аго")
+_CONSONANTS = "бвгґджзйклмнпрстфхцчшщь"
+
+
+def surname_in_another_case(surname: str, case: str, gender: str, name_in_capitals: bool = False) -> bool:
+    """Прізвище стоїть не в тому відмінку, в якому ім'я чи по батькові
+    («Савчук» поруч із давальним «Ярославу Дмитровичу»: було б «Савчуку»;
+    «Грамота Олегу Петровичу»). Прізвище капсом поруч з іменем не капсом
+    часто пишуть у називному за будь-якого відмінка; «Черних», «Дурново» не
+    відмінюються — для них відповіді немає."""
+    low = surname.lower()
+    case = _SAME_FORM_CASES.get(case, case)
+    if case in ("nominative", "vocative") or low.endswith(_INDECLINABLE_SURNAME_ENDINGS):
+        return False
+    if surname.isupper() and not name_in_capitals:
+        return False
+    if gender == "male":
+        if case == "instrumental":
+            return not low.endswith(_INSTRUMENTAL_SURNAME_ENDINGS)
+        if case == "dative":
+            # Петренку, Ковалю, Хмарі, Іллі, Білому
+            return low[-1:] not in "уюії"
+        return low[-1:] in _CONSONANTS or low.endswith("ко")
+    return gender == "female" and low[-1:] in "ая"
+
+
+_INFINITIVE_ENDINGS = ('ати', 'яти', 'ити', 'іти', 'їти', 'ути', 'тися', 'тись')
+
+
+def _is_infinitive(word: str) -> bool:
+    clean = _strip_word(word).lower()
+    return len(clean) >= 5 and clean.endswith(_INFINITIVE_ENDINGS) and not analyze_name(clean).known
+
+
+def _surname_follows_name(parts: List[str], start: int) -> bool:
+    """У «W Ім'я По батькові S» прізвище — S, а не W: «ВРУЧИТИ ГРАМОТУ ОЛЕГУ
+    ПЕТРОВИЧУ ПЕТРЕНКУ», «Грамота Олегу Петровичу Петренку». W — додаток
+    дієслова перед ним або стоїть не в тому відмінку, що ім'я з по батькові,
+    а S відмінку відповідає. До 3.2.4 за прізвище бралось W, і справжнє
+    прізвище лишалось відкритим."""
+    first, name, patronymic, last = parts[start:start + 4]
+    if not (is_name_patronymic_pair(name, patronymic) and looks_like_name(last)
+            and not is_patronymic_word(last, patronymic) and not ends_clause(patronymic)):
+        return False
+    # «ПЕТРЕНКУ ОЛЕГУ ПЕТРОВИЧУ КОВАЛЮ ІВАНУ ІВАНОВИЧУ»: S — прізвище наступної особи
+    if start + 5 < len(parts) and is_name_patronymic_pair(parts[start + 4], parts[start + 5]):
+        return False
+    form = analyze_patronymic(_strip_word(patronymic))
+    capitals = _strip_word(name).isupper()
+    if surname_in_another_case(_strip_word(last), form.case, form.gender, capitals):
+        return False
+    if start > 0 and _is_infinitive(parts[start - 1]):
+        return True
+    return surname_in_another_case(_strip_word(first), form.case, form.gender, capitals)
+
+
+# ---- Слова латиницею ----
+# Транслітерація імен (постанова КМУ № 55 від 2010 р.) і поширений варіант з
+# «g» замість «h» («Oleh» / «Oleg»): за нею впізнається ім'я в «PETRENKO IVAN»
+_TRANSLIT = {
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'h', 'ґ': 'g', 'д': 'd', 'е': 'e', 'є': 'ie', 'ж': 'zh', 'з': 'z', 'и': 'y',
+    'і': 'i', 'ї': 'i', 'й': 'i', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's',
+    'т': 't', 'у': 'u', 'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'shch', 'ю': 'iu', 'я': 'ia',
+    'ь': '', "'": '', '’': '', 'ʼ': '',
+}
+_TRANSLIT_INITIAL = {'є': 'ye', 'ї': 'yi', 'й': 'y', 'ю': 'yu', 'я': 'ya'}
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]+(?:['’ʼ-][A-Za-z]+)*")
+_LATIN_NAMES: Optional[frozenset] = None
+
+
+def _transliterated(name: str) -> Set[str]:
+    official = ''.join((_TRANSLIT_INITIAL.get(ch) if i == 0 else None) or _TRANSLIT.get(ch, ch)
+                       for i, ch in enumerate(name))
+    variants = {official, official.replace('h', 'g') if 'kh' not in official and 'zh' not in official
+                and 'ch' not in official and 'sh' not in official else official}
+    # «Serhii» / «Sergiy» / «Sergey», «Andrii» / «Andriy», «Yevhen» / «Evgen»: кінцеве «ii» та «y» замість «i»
+    variants |= {v[:-2] + tail for v in list(variants) if v.endswith('ii') for tail in ('iy', 'ij', 'y', 'ey')}
+    return variants
+
+
+def _latin_given_name(word: str) -> bool:
+    """Слово латиницею — транслітероване відоме ім'я в називному («Ivan», «OLENA»)."""
+    global _LATIN_NAMES
+    if _LATIN_NAMES is None:
+        from datamasking.masking.declension import known_names
+        _LATIN_NAMES = frozenset(v for gender in ('male', 'female') for name in known_names(gender)
+                                 for v in _transliterated(name) if len(v) > 2)
+    return _strip_word(word).lower() in _LATIN_NAMES
+
+
+def _latin_words_without_a_name(words: List[str]) -> bool:
+    """Усі слова кандидата — латиницею, і жодне не є транслітерованим ім'ям:
+    «Instance Tracking», «Data Masking System», «GitHub Actions». До 3.2.4
+    такі слова маскувались як ПІБ («Insоменко Сергій»). «Petrenko Ivan»,
+    «OLENA KOVAL» маскуються, як і раніше."""
+    clean = [_strip_word(w) for w in words]
+    return all(_LATIN_WORD_RE.fullmatch(w) for w in clean) and not any(_latin_given_name(w) for w in clean)
+
+
 def _known_given_name(word: str) -> bool:
     clean = _strip_word(word)
     return (len(clean) > 2 or is_short_known_name(clean)) and analyze_name(clean).known
@@ -361,10 +462,45 @@ _LATIN_RE = re.compile(r"[A-Za-z]")
 _RANK_NUMBER_RE = re.compile(r"(?<![\w-])([123])\s+(рангу)(?![\w-])")
 
 
+# Скорочення першого слова звання: «ст. сержант», «мол. лейтенанта», «гол.
+# старшині». Повне слово — у відмінку наступного: {(скорочення, наступне
+# слово): перше слово форми звання}
+_RANK_ABBREVIATION_STEMS = {"ст": "старш", "мол": "молодш", "гол": "головн"}
+_RANK_ABBREVIATIONS: Dict[int, Dict[Tuple[str, str], str]] = {}
+_RANK_ABBREVIATION_RE = re.compile(r"(?<![\w.-])(ст|мол|гол)\.[ \t\u00a0]+([^\W\d_]+(?:-[^\W\d_]+)*)", re.IGNORECASE)
+
+
+def _rank_abbreviations() -> Dict[Tuple[str, str], str]:
+    key = id(_cfg.ALL_RANK_FORMS)
+    if key not in _RANK_ABBREVIATIONS:
+        table: Dict[Tuple[str, str], str] = {}
+        for form in _cfg.ALL_RANK_FORMS:
+            words = form.lower().split()
+            if len(words) < 2:
+                continue
+            for short, stem in _RANK_ABBREVIATION_STEMS.items():
+                if words[0].startswith(stem):
+                    table.setdefault((short, words[1]), words[0])
+        _RANK_ABBREVIATIONS[key] = table
+    return _RANK_ABBREVIATIONS[key]
+
+
+def expand_rank_abbreviation(short: str, following: str) -> Optional[str]:
+    """«ст.» перед «лейтенанта» → «старшого»; None — не скорочення звання
+    («ст. 26», «ст. Київ»)."""
+    return _rank_abbreviations().get((short.lower().rstrip("."), fold_rank_homoglyphs(following.lower())))
+
+
 def fold_rank_spelling(text: str) -> str:
     """fold_rank_homoglyphs і запис «капітан 1 рангу» як у переліку форм —
-    «капітан 1-го рангу» (точне написання зберігає mapping, ключ «exact»)."""
-    return _RANK_NUMBER_RE.sub(r"\1-го \2", fold_rank_homoglyphs(text))
+    «капітан 1-го рангу»; «ст. сержант» — «старший сержант» (точне написання
+    зберігає mapping, ключ «exact»)."""
+    folded = _RANK_NUMBER_RE.sub(r"\1-го \2", fold_rank_homoglyphs(text))
+
+    def _full(m: "re.Match[str]") -> str:
+        word = expand_rank_abbreviation(m.group(1), m.group(2))
+        return f"{word} {m.group(2)}" if word else m.group(0)
+    return _RANK_ABBREVIATION_RE.sub(_full, folded)
 _WORD_OR_GAP_RE = re.compile(r"\S+")
 
 
@@ -584,6 +720,13 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
         if norm in ('1', '2', '3') and i + 1 < len(parts) \
                 and normalize_string(strip_word(parts[i + 1], leading_punct=True)) == 'рангу':
             norm += '-го'
+        # «ст. сержант», «мол. лейтенанта»: скорочене перше слово звання. До
+        # 3.2.4 званням був лише «сержант», і маска «ст. старший сержант»
+        # лишала скорочення поруч із двослівним званням
+        if norm in _RANK_ABBREVIATION_STEMS and part.endswith('.') and i + 1 < len(parts):
+            full = expand_rank_abbreviation(norm, normalize_string(strip_word(parts[i + 1], leading_punct=True)))
+            if full:
+                norm = full
         if chunks:
             char_tok.append(-1)
         tok_start.add(len(char_tok))
@@ -635,6 +778,10 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
             pib_start_index = rank_position + rank_word_count
         rank_words = [strip_word(w) for w in
                       parts[rank_position:rank_position + rank_word_count]]
+        # Скорочення «ст.» — з крапкою, як у рядку: інакше звання в ньому не знайти
+        if rank_words and rank_words[0].lower() in _RANK_ABBREVIATION_STEMS \
+                and parts[rank_position].rstrip(''.join(_cfg.WRAP_CHARS)).endswith('.'):
+            rank_words[0] += '.'
         found_rank_original_case = ' '.join(rank_words) if rank_words else found_rank
 
     # Кандидати на початок ПІБ: після звання (пріоритет), далі — кожен
@@ -702,9 +849,16 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
             shifted = _extract_pib_words(parts, start + 1, False, multiword_rank_tokens)
             if len(shifted) == 3:
                 pib_words = pib_words[:1] if after_rank else shifted
+        if (len(pib_words) == 3 and not after_rank and start + 3 < len(parts)
+                and _surname_follows_name(parts, start)):
+            shifted = _extract_pib_words(parts, start + 1, False, multiword_rank_tokens)
+            if len(shifted) == 3:
+                pib_words = shifted
         # Закінчення слів не відповідають ролям («Маскувальником Імітаційного»,
         # «Старшого Петро») — не ПІБ (v3.1.17)
         if not roles_plausible(pib_words, after_rank):
+            continue
+        if not after_rank and _latin_words_without_a_name(pib_words):
             continue
         candidate = " ".join(pib_words)
         if _BAD_WORD_RE.search(candidate):
@@ -899,7 +1053,10 @@ def _extract_pib_words(parts, start: int, after_rank: bool, blocked: Optional[Se
         first, second, third = (unicodedata.normalize("NFC", w) for w in pib_words)
         if (second.isupper() and first[1:].islower() and third[1:].islower()
                 and not is_patronymic_word(third, second)):
-            pib_words = pib_words[:2]
+            # Після звання перше слово — прізвище, а не ім'я («майстер-сержанта
+            # Чорновола | МАР'ЯНЕНКА Валентина Георгійовича»): до 3.2.4 воно
+            # діставало маску імені
+            pib_words = pib_words[:1] if after_rank and not _is_given_name(first) else pib_words[:2]
     # «Доповів Юлія ПЕТРЕНКО», «Виконавець Олег КОВАЛЬ»: відоме ім'я з
     # прізвищем капсом — уже повне ПІБ, слово перед ним до нього не належить.
     # До 3.2.2 воно маскувалось як прізвище, а справжнє прізвище — як по батькові
@@ -916,7 +1073,9 @@ def _extract_pib_words(parts, start: int, after_rank: bool, blocked: Optional[Se
     # <таб>Марко КОВАЛЬ»): до 3.2.2 друге прізвище маскувалось як по батькові
     if len(pib_words) == 3:
         first, second, third = (unicodedata.normalize("NFC", w) for w in pib_words)
-        if (_is_given_name(second) and _caps_word(third) and not _caps_word(first)
+        # … і коли перше прізвище теж капсом («прапорщику КАПУСТІ;Емма
+        # КАПУСТА»): до 3.2.4 друге маскувалось як по батькові
+        if (_is_given_name(second) and _caps_word(third) and (after_rank or not _caps_word(first))
                 and not _is_given_name(first) and not is_patronymic_word(third, second)):
             return pib_words[:1] if after_rank else []
     # «Дорошенко Максим<таб>Максим ДОРОШЕНКО»: третє слово — відоме ім'я, а

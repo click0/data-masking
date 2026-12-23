@@ -800,7 +800,12 @@ class TestCliOutputFormats:
         assert isinstance(masked, dict)
         assert masked["ipn"] != "1234567890"
         assert "Петренко" not in masked["name"]
-        assert masked["nested"]["rank"] == "капітан"  # звання без ПІБ не маскується
+        # Значення під ключем «rank» — звання і без ПІБ поруч (з 3.2.4; до того
+        # лишалось відкритим). Те саме слово під іншим ключем не маскується
+        assert masked["nested"]["rank"] != "капітан"
+        assert "капітан" in masking_dict["mappings"]["rank"]
+        other = mask_json_recursive({"note": "капітан"}, masking_dict, instance_counters)
+        assert other == {"note": "капітан"}
 class TestCliErrorHandling:
     """Тести обробки помилок CLI."""
 

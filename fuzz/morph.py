@@ -19,9 +19,10 @@ Findings:
   stem        the case forms of one surname got masks with different stems
   name-stem   the case forms of one first name got different mask names
   prefix      a surname mask does not start with the first two letters of the surname
+              (of the form, or of its nominative when the letters change: «Кіт» — «Кота»)
   same        a mask is the original itself or another case of the same name
   alternation as `stem`, for surnames whose stem changes between cases
-              (Кравець — Кравця, Сорока — Сороці): a known limitation
+              (Кравець — Кравця, Сорока — Сороці, Кіт — Кота)
 """
 import random
 import re
@@ -235,8 +236,11 @@ def check_people(people: List[Dict], mapping: Dict) -> List[Tuple[str, str]]:
                     found.append(("role", f"patronymic {word!r} was masked as a {wrong}: {table[word]!r}"))
 
         masked_surnames = {w: surnames[w] for w in sur if w in surnames}
+        # The first letters of the form, or of the nominative when they differ
+        # («Кіт» — «Кота», «Швець» — «Шевця»): all forms share the mask of the nominative
+        nominative = p["sur"][0].lower()
         for word, mask in masked_surnames.items():
-            if mask[:2].lower() != word[:2]:
+            if mask[:2].lower() not in (word[:2], nominative[:2]):
                 found.append(("prefix", f"{word!r} -> {mask!r}"))
             if word in mask.lower():
                 found.append(("same", f"surname {word!r} -> {mask!r}"))

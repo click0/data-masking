@@ -8,6 +8,8 @@ Findings:
   exception, timeout  the engine raised or hung
   roundtrip           mask -> unmask did not give the original back
   nondet              two runs gave different masks
+  range               the start of a date range («з 01.03 по 10.03.2024») is as it was,
+                      or after the end
   leak                a number that must be masked is still in the text
   coincidence         ... but it is the mask of another value (not a leak)
 """
@@ -37,7 +39,7 @@ def ipn(rng):
 
 def ent(rng):
     """(fragment, secrets that must vanish)"""
-    k = rng.randint(0, 22)
+    k = rng.randint(0, 25)
     if k == 0:
         u = f"{rng.choice(UNIT_LETTERS)}{rng.randint(1000, 9999)}"
         return f"військової частини {u}", [u]
@@ -100,7 +102,36 @@ def ent(rng):
         return f"{d} та {d}", [d]
     if k == 21:
         return f"{rng.randint(1, 9)}.{rng.randint(1, 9)}.{rng.randint(2000, 2030)}", []
+    if k in (23, 24, 25):
+        # a range whose start has no year: checked as a range (see run), not as a secret
+        first, last = sorted(rng.sample(range(1, 29), 2))
+        month, year = rng.randint(1, 12), rng.randint(2016, 2030)
+        if k == 23:
+            return f"з {first:02d}.{month:02d} по {last:02d}.{month:02d}.{year}", []
+        if k == 24:
+            return f"з {first:02d} по {last:02d}.{month:02d}.{year}", []
+        return f"з {first} по {last} {MONTHS[month - 1]} {year} року", []
     return f"п. {rng.randint(1, 9)}.{rng.randint(1, 9)}", []
+
+
+_RANGE_RE = re.compile(r"(?<!\w)з (\d{2})(?:\.(\d{2}))? по (\d{2})\.(\d{2})\.(\d{4})")
+_TEXT_RANGE_RE = re.compile(r"(?<!\w)з (\d{1,2}) по (\d{1,2}) (" + "|".join(MONTHS) + r") (\d{4})")
+
+
+def _ranges(line: str):
+    """[(start, end)] of the date ranges of a line, as comparable tuples (year, month, day)."""
+    found = []
+    for m in _RANGE_RE.finditer(line):
+        end = (int(m.group(5)), int(m.group(4)), int(m.group(3)))
+        day, month = int(m.group(1)), int(m.group(2) or end[1])
+        if not m.group(2) and day > end[2]:
+            month = month - 1 or 12       # «з 23 по 03.03.2024»: the start is in the month before
+        # «з 30.12 по 10.01.2019»: the start is in the year before
+        found.append(((end[0] - (1 if month > end[1] else 0), month, day), end))
+    for m in _TEXT_RANGE_RE.finditer(line):
+        end = (int(m.group(4)), MONTHS.index(m.group(3)) + 1, int(m.group(2)))
+        found.append(((end[0], end[1], int(m.group(1))), end))
+    return found
 
 
 def make_doc(rng):
@@ -151,9 +182,18 @@ def run(n: int, seed: int, cap: int = 20, out: Callable[[str], None] = print) ->
                 if a != b and report.shown["roundtrip"] < cap:
                     report.shown["roundtrip"] += 1
                     out(f"[roundtrip doc{i}]\n  O {a!r}\n  M {m!r}\n  R {b!r}")
+        # The start of a range is masked with its end: a new date, and not after the end
+        for a, m in zip(lines, masked_lines):
+            before, after = _ranges(a), _ranges(m)
+            if len(before) != len(after):
+                report.add("range", f"[range doc{i}] the range is gone\n  O {a!r}\n  M {m!r}")
+                continue
+            for (start, _end), (new_start, new_end) in zip(before, after):
+                if new_start == start or new_start > new_end:
+                    report.add("range", f"[range doc{i}]\n  O {a!r}\n  M {m!r}")
         masks = F.masks_of(mapping)
         for secret in sorted(set(secrets)):
-            if re.search(r"(?<![\w.])" + re.escape(secret) + r"(?![\w])", masked):
+            if re.search(r"(?<![\w.])" + re.escape(secret) + r"(?![\w'’ʼ])", masked):
                 if secret.lower() in masks:
                     report.add("coincidence")
                     continue
