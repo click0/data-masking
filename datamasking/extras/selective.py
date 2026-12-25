@@ -38,6 +38,9 @@ AVAILABLE_TYPES: Set[str] = {
     "br_number",
     "brigade",
     "date",
+    "phone",
+    "iban",
+    "email",
 }
 
 # ============================================================================
@@ -57,7 +60,19 @@ TYPE_ALIASES: Dict[str, str] = {
     "br_numbers": "br_number",
     "brigades": "brigade",
     "dates": "date",
+    "phones": "phone",
+    "ibans": "iban",
+    "emails": "email",
+    "e-mail": "email",
+    "e-mails": "email",
+    "mail": "email",
+    "tel": "phone",
     # Ukrainian forms
+    "телефон": "phone",
+    "телефони": "phone",
+    "рахунок": "iban",
+    "рахунки": "iban",
+    "пошта": "email",
     "іпн": "ipn",
     "паспорт": "passport",
     "паспорти": "passport",
@@ -101,6 +116,7 @@ TYPE_GROUPS: Dict[str, Set[str]] = {
     "ids": {"ipn", "passport", "military_id"},
     "military": {"rank", "military_unit", "brigade"},
     "documents": {"order_number", "br_number"},
+    "contacts": {"phone", "email"},
     "all": set(AVAILABLE_TYPES),
 }
 
@@ -120,6 +136,9 @@ _TYPE_TO_GLOBAL: Dict[str, str] = {
     "br_number": "MASK_BR_NUMBERS",
     "brigade": "MASK_BRIGADES",
     "date": "MASK_DATES",
+    "phone": "MASK_PHONES",
+    "iban": "MASK_IBAN",
+    "email": "MASK_EMAILS",
 }
 
 

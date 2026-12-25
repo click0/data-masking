@@ -22,6 +22,9 @@ masking_rules:
   enable_ipn: true
   enable_passport: true
   enable_military_id: true
+  enable_phones: true
+  enable_iban: true
+  enable_emails: true
   enable_ranks: true
   enable_units: true
   enable_brigades: true

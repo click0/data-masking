@@ -148,6 +148,10 @@ class MaskingRulesConfig:
     # enable_names: false вимикає все ПІБ, як до 3.0.28)
     enable_surnames: Optional[bool] = None
     enable_patronymics: Optional[bool] = None
+    # Телефони, IBAN, адреси електронної пошти (v3.3.0)
+    enable_phones: bool = True
+    enable_iban: bool = True
+    enable_emails: bool = True
     # Номери документів (№ не після «наказ…»); None — як enable_orders
     enable_document_numbers: Optional[bool] = None
     # Рід маски імені/по батькові = реальний; false — псевдовипадковий
@@ -277,6 +281,7 @@ EFFECTIVE_KEYS: Dict[str, frozenset] = {
         "preserve_case", "rank_line_break_fix", "enable_date_text",
         "enable_surnames", "enable_patronymics", "enable_document_numbers", "custom_patterns",
         "preserve_gender", "consistent_mapping", "instance_tracking", "context_aware",
+        "enable_phones", "enable_iban", "enable_emails",
     }),
     "system": frozenset({
         "preserve_case", "faker_locale", "hash_algorithm", "debug_mode",
@@ -1068,6 +1073,15 @@ masking_rules:
 
   # BR document numbers (e.g. No.BR-123/456)
   enable_br_numbers: true
+
+  # Phone numbers (+380501234567, (050) 123-45-67): the last seven digits change
+  enable_phones: true
+
+  # IBAN (UA + 27 digits): the bank code stays, the account changes
+  enable_iban: true
+
+  # E-mail addresses: everything but the top-level domain changes
+  enable_emails: true
 
 # --------------------------------------------------------------------------
 # Validation settings

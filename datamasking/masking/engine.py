@@ -21,8 +21,8 @@ from datamasking.masking import surname as _surname
 from datamasking.masking import custom as _custom
 from datamasking.masking.context import (
     analyze_number_sign_context, analyze_br_keyword, assign_pib_roles,
-    is_name_patronymic_pair, is_patronymic_word, looks_like_pib_line, parse_hybrid_line, surname_in_another_case,
-    WORD_SEPARATOR_RE,
+    expand_short_rank, is_name_patronymic_pair, is_patronymic_word, looks_like_pib_line, parse_hybrid_line,
+    surname_in_another_case, WORD_SEPARATOR_RE,
 )
 from datamasking.masking.declension import analyze_name, analyze_patronymic
 from datamasking.masking.helpers import (
@@ -42,6 +42,9 @@ from datamasking.masking.mask_military import (
     mask_rank_preserve_case, is_valid_date, get_rank_info,
 )
 from datamasking.masking.context import extract_base_rank, fold_rank_homoglyphs
+from datamasking.masking.mask_contacts import (
+    BARE_PHONE_RE, EMAIL_RE, IBAN_RE, PHONE_RE, is_phone, mask_email, mask_iban, mask_phone, phone_label_before,
+)
 
 
 def _rank_hints(rank: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
@@ -452,7 +455,7 @@ def _instance_counts(masking_dict: Dict) -> Dict[str, int]:
 
 
 def _unmasked_residue(text: str, masking_dict: Dict, instance_counters: Dict,
-                      kept: Optional[List[Tuple[str, str]]]) -> Tuple[set, set, set]:
+                      kept: Optional[List[Tuple[str, str]]]) -> Tuple[set, set, set, set]:
     """Що після маскування лишиться в тексті відкритим: (звання за називною
     формою, слова/числа в нижньому регістрі). Маска не має з ними збігатися,
     інакше unmask міняє їх місцями: «Командир роти капітан», «рядовий склад»,
@@ -514,7 +517,24 @@ def _unmasked_residue(text: str, masking_dict: Dict, instance_counters: Dict,
     # і unmask віддавав її номер не тому входженню
     for tok in [t for t in token_residue if t[:1].isdigit()]:
         token_residue.update(re.findall(r'\d+', tok))
-    return rank_residue, token_residue, set(trial_dict["mappings"].get("surname", {}))
+    return (rank_residue, token_residue, set(trial_dict["mappings"].get("surname", {})),
+            _name_lemmas(trial_dict["mappings"]))
+
+
+def _name_lemmas(mappings: Dict) -> Set[str]:
+    """Називні відмінки імен і по батькові, знайдених у документі (нижній регістр)."""
+    lemmas: Set[str] = set()
+    for original in mappings.get("name", {}):
+        word = clean_word(str(original)).lower()
+        lemmas.add(word)
+        for gender in ("male", "female"):
+            form = analyze_name(word, gender)
+            if form.known:
+                lemmas.add(str(form.nominative).lower())
+    for original in mappings.get("patronymic", {}):
+        patronymic = analyze_patronymic(clean_word(str(original)).lower())
+        lemmas.add(str(patronymic.nominative).lower() if patronymic.gender != "unknown" else str(original).lower())
+    return lemmas
 
 
 _BROKEN_RANKS_RE: Optional[Pattern[str]] = None
@@ -676,9 +696,11 @@ def _pib_crosses_break(prev: str, nxt: str) -> bool:
     if not tail or not head or not head[0][:1].isupper():
         return False
     last = tail[0].strip(".,;:!?»\"'()").lower()
-    if not (tail[0][:1].isupper() or last in _rank_tail_words()):
+    # Звання наприкінці рядка — і скорочене («…к-н<новий рядок>Петренко Іван»)
+    rank_tail = last in _rank_tail_words() or expand_short_rank(last, tail[0].endswith(".")) is not None
+    if not (tail[0][:1].isupper() or rank_tail):
         return False
-    if last not in _rank_tail_words() and _next_line_has_its_own_name(prev, nxt):
+    if not rank_tail and _next_line_has_its_own_name(prev, nxt):
         return False
     fragment = prev + " " + nxt
     boundary = len(prev)
@@ -1104,6 +1126,9 @@ _JSON_KEY_ROLES = {
     "імя": "name", "firstname": "name", "givenname": "name", "forename": "name", "name": "known_name",
     "побатькові": "patronymic", "patronymic": "patronymic", "middlename": "patronymic", "fathername": "patronymic",
     "звання": "rank", "військовезвання": "rank", "rank": "rank", "militaryrank": "rank",
+    # десять цифр поспіль під таким ключем — телефон, а не ІПН
+    "телефон": "phone", "мобільний": "phone", "моб": "phone", "тел": "phone", "phone": "phone", "tel": "phone",
+    "telephone": "phone", "mobile": "phone", "mobilephone": "phone", "phonenumber": "phone",
 }
 # Значення полів JSON-документа, що маскується: рядок -> роль (див. mask_json_recursive)
 _field_hints: Dict[str, str] = {}
@@ -1362,10 +1387,12 @@ def _mask_text_core(text: str, masking_dict: Dict, instance_counters: Dict,
     saved = _cfg.AVOID_RANK_MASKS
     try:
         # Звання і слова, що лишаться відкритими, — заборонені як маски (див. _unmasked_residue)
-        rank_residue, token_residue, surnames = _unmasked_residue(text, masking_dict, instance_counters, kept)
+        rank_residue, token_residue, surnames, names = _unmasked_residue(text, masking_dict, instance_counters, kept)
         # Прізвища документа: відмінкові форми беруть основу з маски свого
         # називного відмінка (surname.base_mask)
         _surname.set_document_surnames(surnames)
+        # Імена документа: маска одного імені не є справжнім іменем іншої особи
+        _surname.set_document_names(names)
         _cfg.AVOID_RANK_MASKS = frozenset(rank_residue) | _combining_rank_bases(text)
         _surname.set_residue(token_residue)
         text = _mask_text_core_impl(text, masking_dict, instance_counters, kept)
@@ -1376,6 +1403,7 @@ def _mask_text_core(text: str, masking_dict: Dict, instance_counters: Dict,
         _cfg.SPACED_RANK_BASES = saved_spaced
         _surname.set_residue(None)
         _surname.set_document_surnames(())
+        _surname.set_document_names(())
     return ("\ufeff" + text) if bom else text
 
 
@@ -1559,6 +1587,33 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
                 if not skip: _add_mask({'type': item_type, 'full_text': match.group(0), 'number_part': match.group(0), 'start': match.start(), 'end': match.end()})
         return run
 
+    # Телефони, IBAN, адреси електронної пошти (v3.3.0)
+    def _phase_phone() -> None:
+        if not _cfg.MASK_PHONES:
+            return
+        for match in PHONE_RE.finditer(text):
+            if is_phone(match.group(0)) and not (_inside_skip(match.start(), match.end())
+                                                 or _overlaps_mask(match.start(), match.end())):
+                _add_mask({'type': 'phone', 'full_text': match.group(0), 'number_part': match.group(0),
+                           'start': match.start(), 'end': match.end()})
+        # Десять цифр поспіль — телефон лише після слова про телефон («тел. 0501234567»)
+        for match in BARE_PHONE_RE.finditer(text):
+            labelled = phone_label_before(text, match.start()) or _field_hints.get(match.group(0)) == "phone"
+            if labelled and not (_inside_skip(match.start(), match.end())
+                                                                or _overlaps_mask(match.start(), match.end())):
+                _add_mask({'type': 'phone', 'full_text': match.group(0), 'number_part': match.group(0),
+                           'start': match.start(), 'end': match.end()})
+
+    def _contact_phase(item_type: str, flag_name: str, pattern: Pattern[str]):
+        def run() -> None:
+            if not getattr(_cfg, flag_name):
+                return
+            for match in pattern.finditer(text):
+                if not (_inside_skip(match.start(), match.end()) or _overlaps_mask(match.start(), match.end())):
+                    _add_mask({'type': item_type, 'full_text': match.group(0), 'number_part': match.group(0),
+                               'start': match.start(), 'end': match.end()})
+        return run
+
     def _phase_military_unit() -> None:
         # «А1234» — завжди; з пробілом, нерозривним пробілом чи дефісом
         # («в/ч А 1234», «в/ч А\xa01234», «А-1234») — лише після «в/ч» /
@@ -1628,9 +1683,8 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
         for match in _cfg.DATE_TEXT_PATTERN.finditer(text):
             if _legal_act_date(match.start()):
                 continue
-            month = match.group(2)
             start = (_range_start(text, match.start(), int(match.group(1)), 0, False)
-                     if _cfg.MASK_DATES and (month.islower() or month.isupper()) else None)
+                     if _cfg.MASK_DATES else None)
             if start and not (_inside_skip(start[0], match.end()) or _overlaps_mask(start[0], match.end())):
                 _add_mask({'type': 'date_text_range', 'full_text': text[start[0]:match.end()],
                            'number_part': match.group(0), 'range': (start[1], start[2]),
@@ -1645,6 +1699,9 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
     # розбирають рядок цілком і завжди йдуть після них (нижче)
     phases = {
         'custom': _phase_custom,
+        'email': _contact_phase('email', 'MASK_EMAILS', EMAIL_RE),
+        'iban': _contact_phase('iban', 'MASK_IBAN', IBAN_RE),
+        'phone': _phase_phone,
         'order_number': _phase_order_number,
         'br_number': _phase_br_number,
         # (?<!\d)…(?!\d) замість \b: «ІПН1234567890» теж маскується (v3.1.8)
@@ -1694,6 +1751,18 @@ def _mask_text_core_impl(text: str, masking_dict: Dict, instance_counters: Dict,
             # ПІБ брала за прізвище чи ім'я: маска бригади зникала з тексту, і
             # unmask не повертав номер (до 3.2.2). Маска — за токеном до кінця розбору
             if replacement and any(ch.isupper() for ch in replacement):
+                token = "___CMASK" + _letters(len(custom_held)) + "___"
+                custom_held.append((token, replacement))
+                replacement = token
+        elif item['type'] == 'phone':
+            replacement = mask_phone(item['full_text'], masking_dict, instance_counters)
+        elif item['type'] == 'iban':
+            replacement = mask_iban(item['full_text'], masking_dict, instance_counters)
+        elif item['type'] == 'email':
+            replacement = mask_email(item['full_text'], masking_dict, instance_counters)
+            # У масці літери: до кінця розбору ПІБ вона — за токеном, як і
+            # маска власного шаблону
+            if replacement and replacement != item['full_text']:
                 token = "___CMASK" + _letters(len(custom_held)) + "___"
                 custom_held.append((token, replacement))
                 replacement = token

@@ -476,9 +476,6 @@ def mask_date_text_range(original: str, start: str, joint: str, end: str, maskin
         if not match:
             return original
         day, month_name, year = match.group(1), match.group(2), match.group(3)
-        # Регістр місяця відновлюється разом з усім записом: лише малими чи капсом
-        if not (month_name.islower() or month_name.isupper()):
-            return original
         masked_key = _date_text_mask(day, month_name, year, masking_dict)
         new_day = masked_key.split()[0]
         if not new_day.isdigit():

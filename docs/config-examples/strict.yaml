@@ -30,6 +30,9 @@ masking_rules:
   enable_orders: true
   enable_br_numbers: true
   enable_dates: true
+  enable_phones: true
+  enable_iban: true
+  enable_emails: true
 
 system:
   # Налагоджувальний вивід може показати фрагменти оригіналу

@@ -485,6 +485,56 @@ def _rank_abbreviations() -> Dict[Tuple[str, str], str]:
     return _RANK_ABBREVIATIONS[key]
 
 
+# Скорочене звання: «к-н», «л-т», «п/п-к» з відмінковим закінченням («к-на
+# Петренка», «л-ту Ковалю»), «серж.», «прап.» з крапкою, «ген.-майор». До
+# 3.3.0 такі слова званнями не вважались: звання лишалось відкритим, а одне
+# прізвище після нього («к-н Петренко прибув») не маскувалось
+_SHORT_RANK_STEMS = {
+    "к-н": "капітан", "л-т": "лейтенант", "м-р": "майор", "п-к": "полковник", "п/п-к": "підполковник",
+    "підп-к": "підполковник", "с-т": "сержант", "с-нт": "сержант", "пр-к": "прапорщик",
+}
+_SHORT_RANK_ENDINGS = {"": "nominative", "а": "genitive", "у": "dative", "ом": "instrumental", "ові": "dative"}
+_SHORT_RANK_RE = re.compile("(" + "|".join(re.escape(stem) for stem in sorted(_SHORT_RANK_STEMS, key=len, reverse=True))
+                            + ")(а|у|ом|ові)?")
+# З крапкою відмінка не видно: звання — у називному
+_DOTTED_RANKS = {"серж": "сержант", "прап": "прапорщик", "солд": "солдат", "ряд": "рядовий", "лейт": "лейтенант",
+                 "підполк": "підполковник"}
+_GENERAL_RE = re.compile(r"ген\.?-(.+)")
+
+
+def expand_short_rank(word: str, dotted: bool = False) -> Optional[str]:
+    """Повна форма скороченого звання в нижньому регістрі («к-на» →
+    «капітана», «ген.-м-р» → «генерал-майор») або None. *dotted* — у тексті
+    після слова стоїть крапка («серж.»)."""
+    low = fold_rank_homoglyphs(word.lower().rstrip("."))
+    general = _GENERAL_RE.fullmatch(low)
+    if general:
+        low = general.group(1)
+    short = _SHORT_RANK_RE.fullmatch(low)
+    if short:
+        full = _cfg.RANK_DECLENSIONS[_SHORT_RANK_STEMS[short.group(1)]][_SHORT_RANK_ENDINGS[short.group(2) or ""]]
+    elif dotted and not general and low in _DOTTED_RANKS:
+        full = _DOTTED_RANKS[low]
+    elif general:
+        full = low
+    else:
+        return None
+    if general:
+        full = "генерал-" + full
+    return full if full in _cfg.ALL_RANK_FORMS_LOWER else None
+
+
+def has_short_rank(line: str) -> bool:
+    """У рядку є скорочене звання («к-н Петренко», «серж. Коваль»)."""
+    if "-" not in line and "." not in line:
+        return False
+    return any(expand_short_rank(strip_word(word, leading_punct=True), word.rstrip(_SHORT_RANK_WRAP).endswith("."))
+               for word in line.split() if "-" in word or word.endswith((".", ".,", ".)")))
+
+
+_SHORT_RANK_WRAP = ''.join(_cfg.WRAP_CHARS) + ",;:)"
+
+
 def expand_rank_abbreviation(short: str, following: str) -> Optional[str]:
     """«ст.» перед «лейтенанта» → «старшого»; None — не скорочення звання
     («ст. 26», «ст. Київ»)."""
@@ -496,6 +546,9 @@ def fold_rank_spelling(text: str) -> str:
     «капітан 1-го рангу»; «ст. сержант» — «старший сержант» (точне написання
     зберігає mapping, ключ «exact»)."""
     folded = _RANK_NUMBER_RE.sub(r"\1-го \2", fold_rank_homoglyphs(text))
+    # «к-на» → «капітана», «серж.» → «сержант» (потім «ст. л-т» → «старший лейтенант»)
+    if "-" in folded or "." in folded:
+        folded = " ".join(expand_short_rank(word, word.endswith(".")) or word for word in folded.split(" "))
 
     def _full(m: "re.Match[str]") -> str:
         word = expand_rank_abbreviation(m.group(1), m.group(2))
@@ -546,7 +599,7 @@ def looks_like_pib_line(line: str) -> bool:
     if re.match(r'^[А-ЯҐЄІЇA-Z\s]+:\s*$', line_clean) and not has_full_pib(words): return False
 
     normalized = fold_rank_homoglyphs(normalize_string(line_clean))
-    has_rank = any(rank in normalized for rank in _cfg.RANKS_LIST)
+    has_rank = any(rank in normalized for rank in _cfg.RANKS_LIST) or has_short_rank(line_clean)
 
     # Повний ПІБ (…Прізвище Ім'я По-батькові…) — маскуємо завжди: і в рядку
     # капсом («КОВАЛЬ ТЕТЯНА СЕРГІЇВНА» — підпис), і після «Згідно з рапортом»,
@@ -682,6 +735,13 @@ def _rank_tail_length(words_after: List[str], service_taken: bool = False) -> in
     return additional_words
 
 
+def _short_rank_of(part: str) -> Optional[str]:
+    """Повна форма, якщо слово рядка — скорочене звання (див. expand_short_rank)."""
+    if "-" not in part and not part.rstrip(_SHORT_RANK_WRAP).endswith("."):
+        return None
+    return expand_short_rank(strip_word(part, leading_punct=True), part.rstrip(_SHORT_RANK_WRAP).endswith("."))
+
+
 def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     line = line.strip()
     if not line: return None, None, None
@@ -723,8 +783,13 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
         # «ст. сержант», «мол. лейтенанта»: скорочене перше слово звання. До
         # 3.2.4 званням був лише «сержант», і маска «ст. старший сержант»
         # лишала скорочення поруч із двослівним званням
+        short = _short_rank_of(part)
+        if short:
+            norm = short
         if norm in _RANK_ABBREVIATION_STEMS and part.endswith('.') and i + 1 < len(parts):
-            full = expand_rank_abbreviation(norm, normalize_string(strip_word(parts[i + 1], leading_punct=True)))
+            following = (_short_rank_of(parts[i + 1])
+                         or normalize_string(strip_word(parts[i + 1], leading_punct=True)))
+            full = expand_rank_abbreviation(norm, following)
             if full:
                 norm = full
         if chunks:
@@ -778,10 +843,12 @@ def parse_hybrid_line(line: str) -> Tuple[Optional[str], Optional[str], Optional
             pib_start_index = rank_position + rank_word_count
         rank_words = [strip_word(w) for w in
                       parts[rank_position:rank_position + rank_word_count]]
-        # Скорочення «ст.» — з крапкою, як у рядку: інакше звання в ньому не знайти
-        if rank_words and rank_words[0].lower() in _RANK_ABBREVIATION_STEMS \
-                and parts[rank_position].rstrip(''.join(_cfg.WRAP_CHARS)).endswith('.'):
-            rank_words[0] += '.'
+        # Скорочення «ст.», «серж.» — з крапкою, як у рядку: інакше звання в ньому не знайти
+        for k, word in enumerate(rank_words):
+            raw = parts[rank_position + k].rstrip(''.join(_cfg.WRAP_CHARS))
+            if raw.endswith('.') and not word.endswith('.') and (
+                    (k == 0 and word.lower() in _RANK_ABBREVIATION_STEMS) or word.lower() in _DOTTED_RANKS):
+                rank_words[k] += '.'
         found_rank_original_case = ' '.join(rank_words) if rank_words else found_rank
 
     # Кандидати на початок ПІБ: після звання (пріоритет), далі — кожен

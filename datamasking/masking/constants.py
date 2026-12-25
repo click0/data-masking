@@ -95,6 +95,11 @@ MASK_UNITS = True
 MASK_ORDERS = True
 MASK_BR_NUMBERS = True
 MASK_DATES = True
+# Телефони, IBAN, адреси електронної пошти (v3.3.0); config:
+# masking_rules.enable_phones / enable_iban / enable_emails
+MASK_PHONES = True
+MASK_IBAN = True
+MASK_EMAILS = True
 # Текстові дати («06» жовтня 2025 року); config: masking_rules.enable_date_text
 # (за замовчуванням дорівнює MASK_DATES)
 MASK_DATE_TEXT = True
@@ -128,7 +133,9 @@ CUSTOM_PATTERNS: tuple = ()
 # Порядок фаз шаблонних типів (router_rules.processing_order /
 # priority_overrides): при перекритті перемагає раніша. Звання й ПІБ —
 # завжди після них
-DEFAULT_PROCESSING_ORDER = ("custom", "order_number", "br_number", "ipn", "passport_id",
+# Пошта, IBAN і телефон — першими: у них є цифри, які інакше взяла б фаза
+# ІПН чи паспорта («тел. 0501234567», «ivan1985123@ukr.net»)
+DEFAULT_PROCESSING_ORDER = ("custom", "email", "iban", "phone", "order_number", "br_number", "ipn", "passport_id",
                             "military_id", "military_unit", "brigade_number", "date", "date_text")
 PROCESSING_ORDER: "tuple[str, ...]" = DEFAULT_PROCESSING_ORDER
 # Кодування вхідного файлу (system.encoding) і кандидати для "auto"
