@@ -20,6 +20,9 @@ masking_rules:
   enable_ipn: true
   enable_passport: true
   enable_military_id: true
+  enable_phones: true
+  enable_iban: true
+  enable_emails: true
 
   # Відкрито
   enable_ranks: false

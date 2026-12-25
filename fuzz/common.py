@@ -42,7 +42,7 @@ _CATEGORIES = [
     "military_unit", "order_number", "order_number_with_letters",
     "br_number", "br_number_slash", "br_number_complex",
     "rank", "brigade_number", "date", "date_text", "patronymic",
-    "initials",
+    "initials", "phone", "iban", "email",
 ]
 
 

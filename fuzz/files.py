@@ -53,6 +53,9 @@ CATEGORIES = {
     "rank": ["rank"],
     "brigade": ["brigade_number"],
     "date": ["date", "date_text"],
+    "phone": ["phone"],
+    "iban": ["iban"],
+    "email": ["email"],
 }
 TYPES = sorted(CATEGORIES)
 GROUPS = ["names", "ids", "military", "documents"]

@@ -84,6 +84,9 @@ class MaskingRulesConfig:
     enable_orders: bool = True
     enable_br_numbers: bool = True
     enable_document_numbers: bool = True
+    enable_phones: bool = True     # телефони: змінюються останні сім цифр
+    enable_iban: bool = True       # IBAN: код банку лишається
+    enable_emails: bool = True     # електронна пошта: лишається домен верхнього рівня
     preserve_case: Optional[bool] = None  # None — як system.preserve_case / ENV
     preserve_gender: bool = True
     # Незмінна поведінка програми: приймається лише True
@@ -117,6 +120,9 @@ class RouterRulesConfig:
     default_action: str = "mask"
     processing_order: List[str] = field(default_factory=lambda: [
         "custom",
+        "email",
+        "iban",
+        "phone",
         "order_number",
         "br_number",
         "ipn",

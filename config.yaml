@@ -179,6 +179,18 @@ masking_rules:
   # Номери документів
   enable_document_numbers: true
 
+  # Телефони: +380501234567, +38 (050) 123-45-67, (050) 123-45-67, 050 123 45 67;
+  # десять цифр поспіль — лише після «тел.», «моб.» (інакше це ІПН).
+  # Змінюються останні сім цифр
+  enable_phones: true
+
+  # IBAN (UA + 27 цифр, з пробілами чи без): код банку лишається, рахунок і
+  # контрольні цифри — нові
+  enable_iban: true
+
+  # Адреси електронної пошти: змінюється все, крім домену верхнього рівня
+  enable_emails: true
+
   # Зберігати регістр при маскуванні; null — як system.preserve_case (і
   # змінна DATA_MASKING_PRESERVE_CASE). Явне true/false тут має пріоритет
   preserve_case: null
@@ -264,6 +276,9 @@ router_rules:
   # custom — власні шаблони (masking_rules.custom_patterns)
   processing_order:
     - "custom"
+    - "email"
+    - "iban"
+    - "phone"
     - "order_number"
     - "br_number"
     - "ipn"

@@ -503,6 +503,22 @@ def set_document_surnames(forms: Iterable[str]) -> None:
         group.sort()
 
 
+_document_names: Set[str] = set()       # імена й по батькові документа: називний відмінок, нижній регістр
+
+
+def set_document_names(lemmas: Iterable[str]) -> None:
+    """Імена й по батькові осіб документа (як їх знайшов пробний прогін);
+    порожньо — скинути. Маска імені не має бути справжнім іменем іншої особи
+    цього ж документа: до 3.3.0 «Іван» ставав «Ігор», а «Ігор» — «Іван», і
+    замаскований текст містив ті самі імена, лише при інших прізвищах."""
+    global _document_names
+    _document_names = {str(lemma).lower() for lemma in lemmas if lemma}
+
+
+def document_names() -> Set[str]:
+    return _document_names
+
+
 def reserved_masks(except_for: str = "") -> Set[str]:
     """Маски називних відмінків, уже обрані в цьому прогоні, але ще не записані в mapping."""
     own = clean_word(except_for).lower()

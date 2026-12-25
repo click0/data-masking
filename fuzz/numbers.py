@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 Numbers: unit numbers, tax numbers, passports, military IDs, dates in every
-notation, order and BR numbers, brigades, legal acts, several in one line.
+notation, order and BR numbers, brigades, legal acts, phones, IBAN, e-mail
+addresses, several in one line.
 
 Findings:
   exception, timeout  the engine raised or hung
@@ -39,7 +40,7 @@ def ipn(rng):
 
 def ent(rng):
     """(fragment, secrets that must vanish)"""
-    k = rng.randint(0, 25)
+    k = rng.randint(0, 28)
     if k == 0:
         u = f"{rng.choice(UNIT_LETTERS)}{rng.randint(1000, 9999)}"
         return f"військової частини {u}", [u]
@@ -93,7 +94,8 @@ def ent(rng):
     if k == 17:
         return f"№ {rng.randint(1, 999)}-ОС", []
     if k == 18:
-        return f"тел. +380{rng.randint(10**8, 10**9 - 1)}", []
+        phone = f"+380{rng.randint(10**8, 10**9 - 1)}"
+        return f"тел. {phone}", [phone]
     if k == 19:
         n = rng.randint(1, 999)
         return f"наказ № {n} та наказ № {n}", []
@@ -111,6 +113,28 @@ def ent(rng):
         if k == 24:
             return f"з {first:02d} по {last:02d}.{month:02d}.{year}", []
         return f"з {first} по {last} {MONTHS[month - 1]} {year} року", []
+    if k == 26:
+        # a phone in the notations people use; ten digits in a row need a word about a phone
+        code, a, b, c = rng.choice(["50", "67", "93", "44", "63"]), rng.randint(100, 999), rng.randint(10, 99), rng.randint(10, 99)
+        phone = rng.choice([f"+38 (0{code}) {a}-{b}-{c}", f"(0{code}) {a}-{b}-{c}", f"0{code} {a} {b} {c}",
+                            f"0{code}-{a}-{b}-{c}", f"+380 {code} {a} {b} {c}", f"380{code}{a}{b}{c}",
+                            f"+38(0{code}){a}{b}{c}"])
+        label = rng.choice(["тел. ", "моб.: ", "телефон ", "т. ", ""])
+        if rng.random() < 0.2:
+            phone, label = f"0{code}{a}{b}{c}", rng.choice(["тел. ", "моб. ", "телефон: "])
+        return label + phone, [phone]
+    if k == 27:
+        bank, account = rng.randint(300000, 399999), "".join(str(rng.randint(0, 9)) for _ in range(19))
+        check = f"{98 - int(str(bank) + account + '301000') % 97:02d}"
+        iban = f"UA{check}{bank}{account}"
+        if rng.random() < 0.4:
+            iban = " ".join(iban[i:i + 4] for i in range(0, 29, 4))
+        return rng.choice(["IBAN ", "р/р ", "рахунок "]) + iban, [iban]
+    if k == 28:
+        local = rng.choice(["ivan.petrenko", "o.koval", "Olena_Shevchuk", "petrenko85", "t.moroz+work", "BONDAR.I", "info"])
+        domain = rng.choice(["ukr.net", "gmail.com", "mil.gov.ua", "i.ua", "Example.ORG", "post.mil.gov.ua"])
+        email = f"{local}{rng.randint(1, 99) if rng.random() < 0.4 else ''}@{domain}"
+        return rng.choice(["e-mail: ", "пошта ", "email ", ""]) + email, [email]
     return f"п. {rng.randint(1, 9)}.{rng.randint(1, 9)}", []
 
 
@@ -192,6 +216,8 @@ def run(n: int, seed: int, cap: int = 20, out: Callable[[str], None] = print) ->
                 if new_start == start or new_start > new_end:
                     report.add("range", f"[range doc{i}]\n  O {a!r}\n  M {m!r}")
         masks = F.masks_of(mapping)
+        # … and the dates inside the mask of a range («31 по 12.08.2021»)
+        masks |= {d for mask in list(masks) for d in re.findall(r"\d{1,2}\.\d{1,2}\.\d{4}", mask)}
         for secret in sorted(set(secrets)):
             if re.search(r"(?<![\w.])" + re.escape(secret) + r"(?![\w'’ʼ])", masked):
                 if secret.lower() in masks:

@@ -21,6 +21,7 @@ Findings:
   prefix      a surname mask does not start with the first two letters of the surname
               (of the form, or of its nominative when the letters change: «Кіт» — «Кота»)
   same        a mask is the original itself or another case of the same name
+  real-name   the mask of a first name or a patronymic is the real one of another person of the document
   alternation as `stem`, for surnames whose stem changes between cases
               (Кравець — Кравця, Сорока — Сороці, Кіт — Кота)
 """
@@ -218,6 +219,13 @@ def check_people(people: List[Dict], mapping: Dict) -> List[Tuple[str, str]]:
     all_surnames = {f.lower() for p in people for f in p["sur"]}
     all_names = {f.lower() for p in people for f in _forms_of_name(p)}
     all_patronymics = {f.lower() for p in people for f in _forms_of_patronymic(p)}
+    # The mask of a name is not the real name of a person of this document
+    # (a person of the list whose name the engine met in the text)
+    for table, forms_of in ((names, _forms_of_name), (patronymics, _forms_of_patronymic)):
+        real = {f.lower() for p in people for f in forms_of(p) if any(x.lower() in table for x in forms_of(p))}
+        for word, mask in sorted(table.items()):
+            if mask.lower() in real and word in real:
+                found.append(("real-name", f"{word!r} -> {mask!r}: a name of this document"))
     for p in people:
         sur = sorted({f.lower() for f in p["sur"]} - all_names - all_patronymics)
         name = sorted({f.lower() for f in _forms_of_name(p)} - all_surnames - all_patronymics)

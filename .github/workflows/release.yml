@@ -251,6 +251,7 @@ jobs:
             --hidden-import=datamasking.masking.surname \
             --hidden-import=datamasking.masking.mask_personal \
             --hidden-import=datamasking.masking.mask_military \
+            --hidden-import=datamasking.masking.mask_contacts \
             --hidden-import=datamasking.masking.engine \
             --hidden-import=datamasking.masking.cli \
             --hidden-import=datamasking.extras \

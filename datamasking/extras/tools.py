@@ -162,7 +162,7 @@ MAPPING_CATEGORIES = [
     "ipn", "passport_id", "military_id", "surname", "name",
     "military_unit", "order_number", "order_number_with_letters",
     "br_number", "br_number_slash", "br_number_complex",
-    "rank", "brigade_number", "date", "patronymic",
+    "rank", "brigade_number", "date", "patronymic", "phone", "iban", "email",
 ]
 
 # Ukrainian male names (for name masking without Faker)

@@ -10,6 +10,9 @@ A number with a letter index right before a capitalised word («№123ДСК
 Міністерства оборони») is the opposite case: the letters belong to the
 number, not to a name.
 
+A rank is often shortened («к-на Петренка», «ст. л-т Коваль»): the surname
+alone after it is masked only when the abbreviation is read as a rank.
+
 A card of a person gives every part of the name in its own field
 («Прізвище: Петренко», «Ім'я<Tab>Іван», «Звання | сержант»): one word after
 a label, which no rule for a name of two or three words can see.
@@ -48,6 +51,20 @@ def index_line(rng) -> str:
     return f"{rng.choice(['наказ', 'вх.', 'лист', 'розпорядження', ''])} {number} {rng.choice(AFTER_INDEX)}".strip()
 
 
+# The way ranks are shortened in working papers: «к-на Петренка», «ст. л-т Коваль»
+SHORT_RANKS = {"капітан": "к-н", "лейтенант": "л-т", "майор": "м-р", "полковник": "п-к", "підполковник": "п/п-к",
+               "сержант": "с-т", "прапорщик": "пр-к", "старший лейтенант": "ст. л-т", "молодший лейтенант": "мол. л-т",
+               "старший сержант": "ст. с-т", "молодший сержант": "мол. с-нт", "головний сержант": "гол. с-т",
+               "старший прапорщик": "ст. пр-к"}
+SHORT_ENDINGS = {"nominative": "", "genitive": "а", "dative": "у", "instrumental": "ом"}
+
+
+def short_rank(rank: str, case: str) -> str:
+    """The abbreviation of *rank* in *case*, or "" when it has none."""
+    short = SHORT_RANKS.get(rank, "")
+    return short + SHORT_ENDINGS[case] if short else ""
+
+
 def make_line(rng, people) -> Tuple[str, List[str]]:
     """(line, the words of it that must not stay in the masked line)."""
     p = rng.choice(people)
@@ -55,6 +72,8 @@ def make_line(rng, people) -> Tuple[str, List[str]]:
     s, n, pt = F.forms(p, case)
     s, n, pt = F.style(rng, s, n, pt)
     rank = F.RANK_DECLENSIONS[p["rank"]][case]
+    if rng.random() < 0.25:
+        rank = short_rank(p["rank"], case) or rank
     k = rng.random()
     if k < 0.4:
         words, secrets = [s, n, pt], [s, n, pt]

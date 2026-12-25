@@ -4,6 +4,83 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Three new kinds of data — phone numbers, IBAN and e-mail addresses — and
+what was still open after 3.2.4: abbreviated ranks, the mask of a first name
+that was the real name of somebody else in the document, and a range of
+dates with a capitalised month.
+
+### Added
+- **Phone numbers** (`masking_rules.enable_phones`, type `phone`):
+  `+380501234567`, `+38 (050) 123-45-67`, `+380 50 123 45 67`,
+  `(050) 123-45-67`, `(0432) 12-34-56`, `050 123 45 67`, `050-123-45-67`.
+  Ten digits in a row are a phone only after a word about a phone (`тел.
+  0501234567`, the JSON key `phone`); otherwise they are an IPN, as before.
+  The last seven digits change; the country and operator codes and the
+  punctuation stay. One number written in several ways gets the same digits.
+- **IBAN** (`masking_rules.enable_iban`, type `iban`): `UA` and 27 digits,
+  with or without spaces. The bank code stays, the account is new, and the
+  check digits are recalculated, so the mask is a correct IBAN too.
+- **E-mail addresses** (`masking_rules.enable_emails`, type `email`):
+  letters and digits are replaced by made-up words of the same length and
+  letter case (`ivan.petrenko@ukr.net` → `zuva.uvufihan@gev.net`); only the
+  top-level domain stays.
+- The three switches are on by default and are in `config.yaml`, the
+  examples and the `--init-config` template. `--only` and `--exclude` take
+  `phone`, `iban`, `email` (also `телефони`, `рахунок`, `пошта` …) and the
+  group `contacts` (phone and e-mail). The new phases stand first in
+  `router_rules.processing_order` (`email`, `iban`, `phone`).
+
+### Compatibility
+- Mappings made by earlier versions are unmasked as before. A mapping made
+  by this version has three more categories (`phone`, `iban`, `email`);
+  earlier versions restore them like any other category.
+- Documents with phones, IBAN or e-mail addresses are masked differently:
+  these values were left as they are before. Set the switches to `false` to
+  keep the behaviour of 3.2.4.
+- A `config.yaml` copied from an earlier version that lists
+  `router_rules.processing_order` gets the new phases after its own list;
+  then ten digits after `тел.` are still taken by the IPN phase. Add
+  `email`, `iban`, `phone` to the top of the list for the default order.
+- Masks of first names and patronymics change in documents with several
+  people (see below); surnames, numbers and dates are masked as in 3.2.4.
+  In 142 of the 617 documents of the test corpus something is masked
+  differently; all 617 are restored exactly.
+
+### Fixed — one person, one mask
+- The mask of a first name or a patronymic could be the real one of another
+  person of the same document (`Іван` → `Ігор` and `Ігор` → `Іван`): the
+  masked text then carried the real names, only next to other surnames. The
+  names of a document are collected first and are not used as masks; when no
+  name on the same letter is left, the mask starts with another letter.
+- Two similar first names (`Юлія`, `Юліана`) could share one mask, and
+  after the lines of the masked text were moved unmasking mixed them up.
+
+### Fixed — data left unmasked
+- Abbreviated ranks with a hyphen or a dot were not ranks: `к-н`, `л-т`,
+  `м-р`, `п-к`, `п/п-к`, `с-т`, `пр-к` with a case ending (`к-на Петренка`,
+  `л-ту Ковалю`), `серж.`, `прап.`, `солд.`, `ряд.`, `ген.-майор`, `ст. л-т`.
+  The rank stayed open, and a surname alone after it (`к-н Петренко прибув`)
+  was not masked. The mask is a full rank; unmasking gives the abbreviation
+  back.
+- `з 5 по 15 Березня 2024`: with a capitalised month only the end of the
+  range was masked.
+
+### Changed — development tools
+- `python -m fuzz numbers` makes phones, IBAN and e-mail addresses;
+  `layout` writes ranks in their short form; `morph` reports `real-name`
+  when a mask is the real name of another person of the document. On 1500
+  documents (seed 1) version 3.2.4 gives 21 such masks in `morph`, leaves 6
+  surnames open after a short rank in `layout` and 1293 phones, accounts and
+  addresses open in `numbers`; this version gives none.
+
+### Still open
+- Phone numbers of other countries and IBANs that do not start with `UA`
+  are not recognised.
+- A short rank is restored as it was written, but its mask is a full rank:
+  the masked text does not keep the abbreviated style.
+
 ## [3.2.4] - 2026-12
 
 Patch release that removes the known limitations of 3.2.3 and earlier

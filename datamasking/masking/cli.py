@@ -129,6 +129,9 @@ masking_rules:
   enable_units: true
   enable_orders: true
   enable_br_numbers: true
+  enable_phones: true
+  enable_iban: true
+  enable_emails: true
 
 logging:
   level: "INFO"
@@ -741,6 +744,9 @@ def _apply_config_settings(args, config, logger) -> Optional[str]:
                 'enable_units': 'MASK_UNITS',
                 'enable_orders': 'MASK_ORDERS',
                 'enable_br_numbers': 'MASK_BR_NUMBERS',
+                'enable_phones': 'MASK_PHONES',
+                'enable_iban': 'MASK_IBAN',
+                'enable_emails': 'MASK_EMAILS',
             }
             for config_key, global_var in config_rules_map.items():
                 value = getattr(masking_rules, config_key, None)
@@ -1143,6 +1149,9 @@ def _write_report(report_path: Path, masking_dict: Dict, input_path: Path,
         f.write(f"  Номери документів (MASK_DOCUMENT_NUMBERS): {_cfg.MASK_DOCUMENT_NUMBERS}\n")
         f.write(f"  БР номери (MASK_BR_NUMBERS): {_cfg.MASK_BR_NUMBERS}\n")
         f.write(f"  Дати (MASK_DATES): {_cfg.MASK_DATES}\n")
+        f.write(f"  Телефони (MASK_PHONES): {_cfg.MASK_PHONES}\n")
+        f.write(f"  IBAN (MASK_IBAN): {_cfg.MASK_IBAN}\n")
+        f.write(f"  Електронна пошта (MASK_EMAILS): {_cfg.MASK_EMAILS}\n")
         f.write(f"  Збереження регістру (PRESERVE_CASE): {_cfg.PRESERVE_CASE}\n")
         f.write(f"  Алгоритм хешування: {_cfg.HASH_ALGORITHM}\n")
 
@@ -1393,7 +1402,8 @@ def _main(argv=None) -> int:
                      f"RANKS={_cfg.MASK_RANKS}, BRIGADES={_cfg.MASK_BRIGADES}, "
                      f"UNITS={_cfg.MASK_UNITS}, ORDERS={_cfg.MASK_ORDERS}, "
                      f"DOCUMENT_NUMBERS={_cfg.MASK_DOCUMENT_NUMBERS}, "
-                     f"BR_NUMBERS={_cfg.MASK_BR_NUMBERS}, DATES={_cfg.MASK_DATES}")
+                     f"BR_NUMBERS={_cfg.MASK_BR_NUMBERS}, DATES={_cfg.MASK_DATES}, "
+                     f"PHONES={_cfg.MASK_PHONES}, IBAN={_cfg.MASK_IBAN}, EMAILS={_cfg.MASK_EMAILS}")
 
     # ================================================================
     # Input file validation and path setup
@@ -1447,7 +1457,7 @@ def _main(argv=None) -> int:
             "military_unit", "order_number", "order_number_with_letters",
             "br_number", "br_number_slash", "br_number_complex",
             "rank", "brigade_number", "date", "date_text", "patronymic",
-            "initials"
+            "initials", "phone", "iban", "email"
         ]},
         "instance_tracking": {}
     }

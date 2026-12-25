@@ -36,6 +36,7 @@ Since v3.0 all code lives in a single top-level package **`datamasking`**
 | `context.py` | Recognition of lines containing PIB (Прізвище Ім'я По-батькові), context parsing |
 | `mask_personal.py` | IPN, passports, surnames, first names, patronymics |
 | `mask_military.py` | Ranks, units, orders, BR, dates |
+| `mask_contacts.py` | Phone numbers, IBAN, e-mail addresses |
 | `engine.py` | Main engine: context-aware masking of text/JSON, initials |
 | `cli.py` | CLI, config, reports, `main()` |
 
@@ -134,6 +135,9 @@ python diagnose_mapping.py              # in a folder with input.txt + input_rec
 - **ID passports** — 9 digits (first 3 + last are fixed, middle 5 are random)
 - **Passports** — АА123456, АА №123456
 - **Military IDs** — МТ123456, мт-123456, мт №123456
+- **Phone numbers** (3.3.0) — `+380501234567`, `+38 (050) 123-45-67`, `(050) 123-45-67`, `050 123 45 67`, `(0432) 12-34-56`; ten digits in a row only after a word about a phone (`тел. 0501234567`), otherwise they are an IPN. The last seven digits change; the country and operator codes and the punctuation stay; one number written in several ways gets the same digits
+- **IBAN** (3.3.0) — `UA` and 27 digits, with or without spaces: the bank code stays, the account is new, the check digits are recalculated
+- **E-mail addresses** (3.3.0) — `ivan.petrenko@ukr.net` → made-up words of the same length and letter case; only the top-level domain stays
 
 ### Military Data
 - **Ranks** — all grammatical cases, with "retired"/"reserve" modifiers; ranks have the masculine form only, for women as well (`сержанту Коваль Тетяні Сергіївні`), and the mask keeps it. A feminine form that happens to be in the input (`сержантці`) is recognised and restored as it was
@@ -173,7 +177,7 @@ Position titles and unit names written in capitals are not names (3.1.17–3.1.1
 
 ### Preserving Grammatical Forms
 
-Ranks are recognised next to a name, after the label `Звання:` or in quotes as a standalone value; an abbreviated first word (`ст. сержант`, `мол. лейтенанта`, `гол. сержанту`) is the same rank as the full one (3.2.4; the mask is a full rank, unmask gives the abbreviation back). A rank word in running text (`рядовий склад`, `Командир роти капітан`) is left as it is — and masks never collide with it. Real output (3.1.x):
+Ranks are recognised next to a name, after the label `Звання:` or in quotes as a standalone value; an abbreviated first word (`ст. сержант`, `мол. лейтенанта`, `гол. сержанту`) is the same rank as the full one (3.2.4; the mask is a full rank, unmask gives the abbreviation back). So are abbreviations with a hyphen or a dot (3.3.0): `к-н`, `л-т`, `м-р`, `п-к`, `п/п-к`, `с-т`, `пр-к` with a case ending (`к-на Петренка`, `л-ту Ковалю`), `серж.`, `прап.`, `солд.`, `ряд.`, `ген.-майор`, `ст. л-т`. A rank word in running text (`рядовий склад`, `Командир роти капітан`) is left as it is — and masks never collide with it. Real output (3.1.x):
 
 **Rank declension** (the surname keeps its case ending):
 ```
@@ -352,6 +356,9 @@ masking_rules:
   enable_orders: true       # номери наказів
   enable_br_numbers: true   # БР номери
   enable_dates: true        # дати
+  enable_phones: true       # телефони
+  enable_iban: true         # IBAN
+  enable_emails: true       # електронна пошта
   surname_prefix_length: 3  # літер оригінального прізвища в масці (0 = жодної)
   surname_prefix_min: 2     # мінімум, навіть для «-енко» (0 = як до 3.1.4)
 system:
@@ -531,7 +538,9 @@ This is **pseudonymization**, not full anonymization. Consider the following:
 
 - **Partial preservation of the original.** IPN retains the first 3 and last digit
   (4 out of 10), passport retains 4 out of 9, surnames keep 2–3 leading letters and
-  the grammatical ending (`surname_prefix_length: 0` removes the prefix). This is
+  the grammatical ending (`surname_prefix_length: 0` removes the prefix). A phone
+  keeps the country and operator codes, an IBAN the bank code, an e-mail address
+  its top-level domain. This is
   intentional (preserves format and partial context)
   but allows re-identification by brute-forcing against a candidate dictionary.
 - **Deterministic generation without a secret.** Masks are derived from the
@@ -555,7 +564,7 @@ a motivated adversary with knowledge of the context.
 
 ### Ranks are not masked
 - Make sure `masking_rules.enable_ranks: true` and that the rank stands next to a name, after the label `Звання:` or in quotes
-- Abbreviations with a hyphen (`к-н`, `л-т`, `п/п-к`) are not taken for ranks; `ст.`, `мол.`, `гол.` before a rank are
+- Abbreviated ranks (`к-н`, `л-та`, `п/п-к`, `ст. л-т`, `серж.`, `ген.-майор`) are recognised since 3.3.0
 - Update to the latest version
 
 ### Abbreviations are being masked
