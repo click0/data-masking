@@ -71,8 +71,9 @@ dates with a capitalised month.
 - `python -m fuzz numbers` makes phones, IBAN and e-mail addresses;
   `layout` writes ranks in their short form; `morph` reports `real-name`
   when a mask is the real name of another person of the document. On 1500
-  documents (seed 1) version 3.2.4 gives 21 such masks in `morph` and leaves
-  6 surnames open after a short rank in `layout`; this version gives none.
+  documents (seed 1) version 3.2.4 gives 21 such masks in `morph`, leaves 6
+  surnames open after a short rank in `layout` and 1293 phones, accounts and
+  addresses open in `numbers`; this version gives none.
 
 ### Still open
 - Phone numbers of other countries and IBANs that do not start with `UA`
