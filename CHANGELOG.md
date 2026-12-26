@@ -4,12 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [3.3.0] - 2026-12
 
-Three new kinds of data — phone numbers, IBAN and e-mail addresses — and
-what was still open after 3.2.4: abbreviated ranks, the mask of a first name
-that was the real name of somebody else in the document, and a range of
-dates with a capitalised month.
+Minor release with three new kinds of data — phone numbers, IBAN and e-mail
+addresses — and with what was still open after 3.2.4: abbreviated ranks, the
+mask of a first name that was the real name of somebody else in the
+document, and a range of dates with a capitalised month.
 
 ### Added
 - **Phone numbers** (`masking_rules.enable_phones`, type `phone`):
